@@ -20,7 +20,7 @@ zsh scripts/download-qwen-mlx.zsh
 本机测试需要让 MLX 访问 Metal GPU。当前 Codex 命令沙箱内 GPU 不可见；在普通 macOS 终端中运行以下命令即可：
 
 ```sh
-zsh scripts/probe-qwen-mlx.zsh /绝对路径/截图.png
+zsh scripts/archive/probe-qwen-mlx.zsh /绝对路径/截图.png
 ```
 
 脚本只向本地模型传入图片，不向远端提交截图。首次准备环境和下载模型需要联网；之后传入本地模型目录运行。

@@ -1,12 +1,14 @@
 [project]
 name = "boxagent"
-version = "0.1.0"
+version = "0.1.2"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "pyaudio==0.2.14",
   "websockets==16.1.1",
+  "python-socks[asyncio]==3.2.2",
   "pillow==12.3.0",
   "zstandard==0.25.0",
+  "pyobjc-core==12.2.2; sys_platform == 'darwin'",
   "pyobjc-framework-Cocoa==12.2.2; sys_platform == 'darwin'",
   "pyobjc-framework-Quartz==12.2.2; sys_platform == 'darwin'",
 ]

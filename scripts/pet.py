@@ -1,15 +1,4 @@
-# /// script
-# requires-python = ">=3.12,<3.13"
-# dependencies = [
-#   "pyaudio>=0.2.14",
-#   "websockets>=15,<17",
-#   "pyobjc-framework-Cocoa>=11,<13; sys_platform == 'darwin'",
-#   "pyobjc-framework-Quartz>=11,<13; sys_platform == 'darwin'",
-#   "pillow>=11.2.1,<13",
-#   "zstandard>=0.23,<1",
-# ]
-# ///
-"""uv 直接启动桌宠；不生成 .app，不修改已有 MLX 环境。"""
+"""兼容桌宠原有的检查和冒烟参数，使用仓库的 Python 项目环境。"""
 
 import asyncio
 import sys
@@ -17,7 +6,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "src"))
 
 if __name__ == "__main__":
     if "--check-install" in sys.argv:

@@ -10,7 +10,10 @@ const { ServiceClient } = require("./desktop/service-client.cjs");
 const { DesktopHost } = require("./desktop/host.cjs");
 const { publicSourceUrl } = require('./desktop/web-links.cjs');
 const { resolvePaths } = require('./startup/paths.cjs');
+const { createPageLoader, resolveDevOrigin } = require('./startup/renderer.cjs');
 const packaged = app.isPackaged && !process.defaultApp;
+const devOrigin = resolveDevOrigin({ packaged });
+const loadPage = createPageLoader(__dirname, devOrigin);
 const paths = resolvePaths({ packaged, panel: __dirname, appData: app.getPath('appData') });
 const root = paths.root;
 app.setName("BoxAgent");
@@ -88,6 +91,7 @@ function registerWindow(window) {
   window.on("closed", () => windows.delete(window));
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.on("will-redirect", (event) => event.preventDefault());
 }
 function navigatePanel(view) {
   if (typeof view !== "string" || !view || !panel || panel.isDestroyed()) return;
@@ -135,7 +139,7 @@ function showPanel(initialView) {
   panel.on("closed", () => {
     panel = null;
   });
-  panel.loadFile(path.join(__dirname, "dist/index.html"));
+  void loadPage(panel, "index");
   navigatePanel(initialView);
   panel.show();
   return panel;
@@ -176,6 +180,7 @@ function startDesktop() {
       showCamera: () => camera.show(),
       broadcast,
       registerWindow,
+      loadPage,
       wakeAllowed: () => {
         if (!setupEnabled && !localPermissions) return true;
         const permissions = setupEnabled ? startup?.permissions.snapshot() : localPermissions?.snapshot();
@@ -297,7 +302,7 @@ app.whenReady().then(async () => {
     ]),
   );
   client = new EngineClient(path.join(data, "engine.sock"));
-  camera = new CameraWindow({ root, panelRoot: __dirname, client, registerWindow,
+  camera = new CameraWindow({ root, panelRoot: __dirname, client, registerWindow, devOrigin,
     onState: (state) => broadcast('desktop:camera', state) });
   ipcMain.handle('camera:request', (event, method, params) => camera.request(event, method, params));
   client.on("state", (state, event) => {
@@ -449,7 +454,7 @@ app.whenReady().then(async () => {
         broadcastWeChat(snapshot);
       },
     });
-    setupWindow = require('./startup/window.cjs').createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: __dirname, registerWindow, coordinator: startup, shell, dialog });
+    setupWindow = require('./startup/window.cjs').createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: __dirname, registerWindow, loadPage, coordinator: startup, shell, dialog });
     ipcMain.on('setup:open', event => {
       if (event.sender !== panel?.webContents) return;
       if (!startup.busy) void startup.request('repair');

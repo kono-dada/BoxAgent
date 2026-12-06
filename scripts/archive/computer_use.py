@@ -250,7 +250,7 @@ async def main():
         normalized = re.sub(r"[\u200e\u200f\u2066-\u2069]", "", text)
         passed = bool(re.search(r"^\s*\d+ 文本 385\s*$", normalized, re.MULTILINE))
         output = (
-            Path(__file__).resolve().parents[1] / ".runtime/private/artifacts/computer-use/python"
+            Path(__file__).resolve().parents[2] / ".runtime/private/artifacts/computer-use/python"
         )
         output.mkdir(parents=True, exist_ok=True)
         (output / "result.txt").write_text(text, encoding="utf-8")

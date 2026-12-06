@@ -2,7 +2,7 @@
 
 set -e
 
-if [[ ! -f scripts/voice-demo.py ]]; then
+if [[ ! -f pyproject.toml || ! -d src/boxagent ]]; then
   print -u2 '请先进入项目根目录再运行此脚本。'
   exit 1
 fi

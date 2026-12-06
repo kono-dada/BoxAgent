@@ -48,7 +48,7 @@ async def main():
         parser.error("握手诊断不能与模型或计算操作混用")
     if args.dynamic_tool and not args.agent:
         parser.error("--dynamic-tool 需要 --agent")
-    pinned = Path(__file__).resolve().parents[1] / ".runtime/codex-0.153.0/codex"
+    pinned = Path(__file__).resolve().parents[2] / ".runtime/codex-0.153.0/codex"
     executable = shutil.which(args.codex_bin or (str(pinned) if pinned.is_file() else "codex"))
     if not executable:
         raise RuntimeError("PATH 中没有 codex")
@@ -67,7 +67,7 @@ async def main():
     if not client.is_file():
         raise RuntimeError(f"找不到执行器：{client}")
     output = (
-        Path(__file__).resolve().parents[1]
+        Path(__file__).resolve().parents[2]
         / ".runtime/private/artifacts/computer-use/python-app-server"
         / time.strftime("%Y%m%d-%H%M%S")
     )

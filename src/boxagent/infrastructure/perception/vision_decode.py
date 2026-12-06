@@ -9,7 +9,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, cast
 
-import mlx.core as mx
+mx = import_module("mlx.core")
 
 
 def draft_token_ids(tokenizer: Any, vocab_size: int) -> list[int]:
@@ -33,27 +33,27 @@ class MetalDraft:
     def __init__(self, directory: Path) -> None:
         self.draft_directory: Path | None = directory
         self.drafter: Any | None = None
-        self.verify_logits: Callable[[mx.array], mx.array] | None = None
-        self.verify_tokens: Callable[[mx.array], mx.array] | None = None
+        self.verify_logits: Callable[[Any], Any] | None = None
+        self.verify_tokens: Callable[[Any], Any] | None = None
 
     def _load_drafter(self, model: Any, processor: Any) -> None:
         directory, self.draft_directory = self.draft_directory, None
         if directory is None:
             return
         try:
-            from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
-            from mlx_vlm.speculative.drafters.qwen3_5_mtp import Qwen3_5MTPDraftModel
-            from wuwa_cpu_draft import greedy_tokens, qwen_verification_head
+            drafters = import_module("mlx_vlm.speculative.drafters")
+            mtp = import_module("mlx_vlm.speculative.drafters.qwen3_5_mtp")
+            from .wuwa_cpu_draft import greedy_tokens, qwen_verification_head
 
             if not (directory / "config.json").is_file():
                 raise ValueError("MTP is missing its configuration")
-            drafter, kind = load_drafter(str(directory), "mtp")
+            drafter, kind = drafters.load_drafter(str(directory), "mtp")
             if (
-                kind != "mtp" or not isinstance(drafter, Qwen3_5MTPDraftModel)
+                kind != "mtp" or not isinstance(drafter, mtp.Qwen3_5MTPDraftModel)
                 or drafter.config.model_type != "qwen3_5_mtp"
             ):
                 raise ValueError("Expected a Qwen3.5 MTP head")
-            validate_drafter_compatibility(model, drafter, kind)
+            drafters.validate_drafter_compatibility(model, drafter, kind)
 
             head, full_logits = qwen_verification_head(model.language_model)
             candidates = draft_token_ids(processor.tokenizer, head.weight.shape[0])
@@ -63,14 +63,14 @@ class MetalDraft:
             biases = mx.take(head.biases, ids, axis=0)
             mx.eval(weights, scales, biases)
 
-            def predict(hidden: mx.array) -> mx.array:
+            def predict(hidden: Any) -> Any:
                 logits = mx.quantized_matmul(
                     hidden, weights, scales, biases, transpose=True,
                     group_size=64, bits=4, mode="affine",
                 )
                 return ids[mx.argmax(logits, axis=-1)]
 
-            def verify(hidden: mx.array) -> mx.array:
+            def verify(hidden: Any) -> Any:
                 return greedy_tokens(full_logits(hidden))
 
             drafter._greedy_token = predict
@@ -89,7 +89,7 @@ class MetalDraft:
         if not penalty:
             yield
             return
-        from wuwa_cpu_draft import greedy_tokens, penalize_repeated_tokens
+        from .wuwa_cpu_draft import greedy_tokens, penalize_repeated_tokens
 
         logits_from_hidden = self.verify_logits
         if logits_from_hidden is None:
@@ -105,7 +105,7 @@ class MetalDraft:
             history = cast(list[int], ids.flatten().tolist())[-context:]
             history.append(int(kwargs["first_bonus"]))
 
-            def verify(lm: Any, block: mx.array, cache: Any, sampler: Any,
+            def verify(lm: Any, block: Any, cache: Any, sampler: Any,
                        *, sample_target_tokens: bool = True) -> Any:
                 result = original_verify(lm, block, cache, sampler, sample_target_tokens=False)
                 tokens = cast(list[int], block.flatten().tolist())
@@ -135,7 +135,7 @@ class MetalDraft:
         self, generate: Callable[..., Any], model: Any, processor: Any, prompt: str,
         image: str, options: dict[str, Any],
     ) -> Any | None:
-        from wuwa_cpu_draft import supports_greedy_speculation
+        from .wuwa_cpu_draft import supports_greedy_speculation
 
         if not supports_greedy_speculation(options):
             return None

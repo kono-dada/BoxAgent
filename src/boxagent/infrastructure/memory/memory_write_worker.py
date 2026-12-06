@@ -22,7 +22,10 @@ class Generator(Protocol):
 def extract_json_object(text: str) -> dict[str, object]:
     from boxagent.infrastructure.memory.jev_mem.extraction_payloads import json_object_from_text
 
-    return json_object_from_text(text)
+    value: object = json_object_from_text(text)
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
 
 
 def rss_mb() -> float:
@@ -48,7 +51,7 @@ def load_generator(model_path: Path) -> Generator:
     )
     if kind == "qwen3_5":
         try:
-            prefill = importlib.import_module("wuwa_mlx_prefill")
+            prefill = importlib.import_module("boxagent.infrastructure.perception.wuwa_mlx_prefill")
             prefill.enable_delta_prefill(model)
             prefill.enable_language_prefill(model)
         except (ImportError, AttributeError, OSError, RuntimeError, ValueError) as error:
@@ -153,6 +156,7 @@ def handle(request: dict[str, object], generate: Generator) -> dict[str, object]
         turns = [object_dict(row) for row in supplied]
         results, fallbacks = [], 0
         for window in batched(turns, 18):
+            result: dict[str, object]
             try:
                 result = _read_object(
                     generate,
@@ -190,10 +194,6 @@ def emit(payload: dict[str, object]) -> None:
 
 
 def main() -> None:
-    # Direct CLI invocation with the vision interpreter still resolves checkout modules.
-    source = str(Path(__file__).resolve().parents[1] / "src")
-    if source not in sys.path:
-        sys.path.insert(0, source)
     from boxagent.infrastructure.memory.jev_mem.extraction_payloads import MODEL_PATH, object_dict
 
     parser = argparse.ArgumentParser(description=__doc__)

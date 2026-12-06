@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from importlib import import_module
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 # The cut falls inside the 960 image tokens of a full six-frame review.
 _IMAGE_PREFIX_TOKENS = 896
@@ -47,8 +47,8 @@ class ImagePrefixCache:
         self, embedded: Any, ids: Any, cache: list[Any], chunk: int, language: Any,
         run: Callable[[int], None],
     ) -> None:
-        import mlx.core as mx
-        import numpy as np
+        mx = import_module("mlx.core")
+        np = import_module("numpy")
 
         features = getattr(embedded, "prefix_image", None)
         length = ids.shape[1] - 1
@@ -91,7 +91,7 @@ class ImagePrefixCache:
         if saved is not None and saved.tokens == tokens and saved.positions == positions:
             for entry, state in zip(cache, saved.layers, strict=True):
                 entry.state = list(state)
-            scope = _suffix.set(True)
+            suffix_scope = _suffix.set(True)
             try:
                 run(_IMAGE_PREFIX_TOKENS)
                 return
@@ -99,7 +99,7 @@ class ImagePrefixCache:
                 cache[:] = language.make_cache()
                 self.saved = None
             finally:
-                _suffix.reset(scope)
+                _suffix.reset(suffix_scope)
             run(0)
             return
 
@@ -144,10 +144,16 @@ def _normal_memory_pressure() -> bool:
 
 def enable_language_prefill(model: Any) -> None:
     """Reuse expanded Qwen projection weights for large prompts on the M3 Pro."""
-    import mlx.core as mx
-    import mlx.nn as nn
-    from mlx_vlm.models.activations import swiglu
-    from mlx_vlm.models.qwen3_5.language import Qwen3_5MLP
+    mx = import_module("mlx.core")
+    nn = import_module("mlx.nn")
+    swiglu = import_module("mlx_vlm.models.activations").swiglu
+    if TYPE_CHECKING:
+        from .mlx_types import Module, QuantizedLinear
+        from .mlx_types import QwenMLP as Qwen3_5MLP
+    else:
+        Module = nn.Module
+        QuantizedLinear = nn.QuantizedLinear
+        Qwen3_5MLP = import_module("mlx_vlm.models.qwen3_5.language").Qwen3_5MLP
 
     if (
         getattr(model.config, "model_type", None) != "qwen3_5"
@@ -156,11 +162,11 @@ def enable_language_prefill(model: Any) -> None:
     ):
         return
 
-    expanded: dict[int, tuple[mx.array, mx.array, mx.array, mx.array]] = {}
+    expanded: dict[int, tuple[Any, Any, Any, Any]] = {}
     next_pressure_check = 0.0
     retain = False
 
-    def cached_weight(weight: mx.array, scales: mx.array, biases: mx.array) -> mx.array | None:
+    def cached_weight(weight: Any, scales: Any, biases: Any) -> Any | None:
         nonlocal next_pressure_check, retain
         now = monotonic()
         if now >= next_pressure_check:
@@ -179,8 +185,8 @@ def enable_language_prefill(model: Any) -> None:
             expanded[key] = entry
         return entry[3]
 
-    class DensePrefill(nn.QuantizedLinear):
-        def __init__(self, original: nn.QuantizedLinear, *, keep_shape: bool = False) -> None:
+    class DensePrefill(QuantizedLinear):
+        def __init__(self, original: QuantizedLinear, *, keep_shape: bool = False) -> None:
             nn.Module.__init__(self)
             self.group_size, self.bits = original.group_size, original.bits
             self.mode = original.mode
@@ -190,7 +196,7 @@ def enable_language_prefill(model: Any) -> None:
             self.freeze()
             self.train(original.training)
 
-        def __call__(self, x: mx.array) -> mx.array:
+        def __call__(self, x: Any) -> Any:
             suffix = _suffix.get()
             if self.keep_shape:
                 if suffix:
@@ -223,11 +229,12 @@ def enable_language_prefill(model: Any) -> None:
             return super().__call__(x)
 
     def retain_projection(
-        owner: nn.Module, name: str, shape: tuple[int, int], *, keep_shape: bool = False,
+        owner: Module, name: str, shape: tuple[int, int], *, keep_shape: bool = False,
     ) -> None:
         part = getattr(owner, name, None)
         if (
-            type(part) is nn.QuantizedLinear and "bias" not in part and part.biases is not None
+            part is not None and type(part) is QuantizedLinear
+            and "bias" not in part and part.biases is not None
             and (part.bits, part.group_size, part.mode) == (4, 64, "affine")
             and part.weight.dtype == mx.uint32 and part.weight.shape == shape
             and part.scales.shape == part.biases.shape == (shape[0], shape[1] // 8)
@@ -251,7 +258,7 @@ def enable_language_prefill(model: Any) -> None:
                 # The verifier still sees its original projections as views of the same storage.
                 gate[key], up[key] = mx.split(joined, 2, axis=0)
 
-            def project(x: mx.array) -> mx.array:
+            def project(x: Any) -> Any:
                 if (x.shape[1] >= 512 or _suffix.get()) and x.dtype == mx.bfloat16:
                     # MLX's dense prefill GEMM takes these same unpacked affine weights.
                     # Decode still reads the original four-bit weights.
@@ -270,7 +277,7 @@ def enable_language_prefill(model: Any) -> None:
             self.project = project
             self.train(original.training)
 
-        def __call__(self, x: mx.array) -> mx.array:
+        def __call__(self, x: Any) -> Any:
             if x.ndim != 3 or x.shape[0] != 1 or (x.shape[1] < 128 and not _suffix.get()):
                 return super().__call__(x)
             gate, up = mx.split(self.project(x), 2, axis=-1)
@@ -370,7 +377,7 @@ def _prefix_recurrence(
     backend: Any, k: Any, v: Any, g: Any, beta: Any, state: Any, mask: Any,
 ) -> Any:
     """Describe the stock FP32 state update without scheduling it on the live stream."""
-    import mlx.core as mx
+    mx = import_module("mlx.core")
 
     name = "_gated_delta_state_kernel" + ("_masked" if mask is not None else "")
     kernel = getattr(backend, name, None)
@@ -388,7 +395,7 @@ def _prefix_recurrence(
 
 
 def enable_delta_prefill(model: Any) -> None:
-    import mlx.core as mx
+    mx = import_module("mlx.core")
 
     if (
         getattr(model.config, "model_type", None) != "qwen3_5"
@@ -428,7 +435,7 @@ def enable_delta_prefill(model: Any) -> None:
             or state.dtype != mx.float32
             or (mask is not None and (mask.shape != (1, length) or mask.dtype != mx.bool_))
         ):
-            return original(q, k, v, g, beta, state, mask)
+            return cast(tuple[Any, Any], original(q, k, v, g, beta, state, mask))
         inputs = [q, k, v, g, beta, state, mx.array([length], dtype=mx.uint32)]
         if mask is not None:
             inputs.append(mask)

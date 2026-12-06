@@ -34,7 +34,7 @@ MODELS = {
 def read_key():
     if value := os.environ.get("DASHSCOPE_API_KEY"):
         return value
-    path = Path(__file__).resolve().parents[1] / ".env.local"
+    path = Path(__file__).resolve().parents[2] / ".env.local"
     if path.exists():
         for line in path.read_text().splitlines():
             if line.startswith("DASHSCOPE_API_KEY="):

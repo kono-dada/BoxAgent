@@ -5,15 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib import import_module
 from typing import Any
 
-import mlx.core as mx
-import numpy as np
-from numpy.typing import NDArray
+mx = import_module("mlx.core")
+np = import_module("numpy")
 
 
 @lru_cache(maxsize=1)
-def matrix_verifier() -> Callable[[Any, mx.array], mx.array | None] | None:
+def matrix_verifier() -> Callable[[Any, Any], Any | None] | None:
     if mx.default_device() != mx.gpu or mx.device_info().get("architecture") != "applegpu_g15s":
         return None
     prepare = mx.fast.metal_kernel(
@@ -120,7 +120,7 @@ def matrix_verifier() -> Callable[[Any, mx.array], mx.array | None] | None:
         """,
     )
 
-    def project(layer: Any, hidden: mx.array) -> mx.array | None:
+    def project(layer: Any, hidden: Any) -> Any | None:
         if (
             hidden.ndim != 3 or hidden.shape[0] != 1 or hidden.shape[1] != 8
             or hidden.dtype != mx.bfloat16 or getattr(layer, "bits", None) != 4
@@ -155,9 +155,9 @@ def matrix_verifier() -> Callable[[Any, mx.array], mx.array | None] | None:
 
 @dataclass(frozen=True)
 class DraftCandidates:
-    ids: NDArray[np.int32]
-    activation: NDArray[np.float32]
-    cutoff: NDArray[np.float32]
+    ids: Any
+    activation: Any
+    cutoff: Any
 
     @classmethod
     def allocate(cls, width: int) -> DraftCandidates:
@@ -168,8 +168,8 @@ class DraftCandidates:
 class CandidateProjection:
     """Verify a CPU shortlist against the current target hidden states on the M3 Pro."""
 
-    def __init__(self, head: Any, project: Callable[[Any, mx.array], mx.array | None]) -> None:
-        from mlx.nn import QuantizedLinear
+    def __init__(self, head: Any, project: Callable[[Any, Any], Any | None]) -> None:
+        QuantizedLinear = import_module("mlx.nn").QuantizedLinear
 
         self.source = head
         self.project = project
@@ -177,12 +177,12 @@ class CandidateProjection:
 
     @staticmethod
     def _upper_bound(
-        hidden: NDArray[np.float32], activation: NDArray[np.float32], cutoff: NDArray[np.float32],
-    ) -> NDArray[np.float32]:
+        hidden: Any, activation: Any, cutoff: Any,
+    ) -> Any:
 
         # The Metal verifier adds four BF16 activations before applying an affine bias.
         # The CPU uses the actual Q8_1 values and rounded per-block sums from llama.cpp.
-        def bf16(value: NDArray[np.float32]) -> NDArray[np.float32]:
+        def bf16(value: Any) -> Any:
             bits = value.view(np.uint32)
             rounded = bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)
             return (rounded & np.uint32(0xFFFF0000)).view(np.float32)
@@ -202,8 +202,8 @@ class CandidateProjection:
         return upper + 0.008 * np.abs(upper) + 0.01  # includes the final BF16 rounding
 
     def choose(
-        self, hidden: mx.array, candidates: DraftCandidates,
-        full_greedy: Callable[[mx.array], mx.array], penalty: float | None = None,
+        self, hidden: Any, candidates: DraftCandidates,
+        full_greedy: Callable[[Any], Any], penalty: float | None = None,
         recent: list[list[int]] | None = None,
     ) -> list[int] | None:
         if hidden.shape != (1, 8, 1024) or (penalty and (penalty < 1 or recent is None)):

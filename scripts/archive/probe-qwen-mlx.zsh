@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # 用一张本地图片进行一次推理，不启动常驻服务。
-repo_root="${0:A:h:h}"
+repo_root="${0:A:h:h:h}"
 BOXAGENT_ROOT=$repo_root
 source "$repo_root/scripts/runtime-env.sh"
 if [[ $# -lt 1 || ! -f "$1" ]]; then
-  print -u2 "用法：zsh scripts/probe-qwen-mlx.zsh 图片路径 [问题]"
+  print -u2 "用法：zsh scripts/archive/probe-qwen-mlx.zsh 图片路径 [问题]"
   exit 2
 fi
 image_file="${1:A}"

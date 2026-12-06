@@ -9,7 +9,7 @@ import os
 import struct
 import sys
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
@@ -20,11 +20,11 @@ from threading import Event
 from time import sleep
 from typing import TYPE_CHECKING, Any, cast
 
-import mlx.core as mx
-import numpy as np
+mx = import_module("mlx.core")
+np = import_module("numpy")
 
 if TYPE_CHECKING:
-    from vision_projection import CandidateProjection, DraftCandidates
+    from .vision_projection import CandidateProjection, DraftCandidates
 
 # The pinned CPU runtime imports a separate copy of the target model's cache.
 _SEQUENCE_MAGIC = 0xAF143CD8
@@ -54,9 +54,11 @@ def supports_greedy_speculation(options: dict[str, Any]) -> bool:
     return not options.get("repetition_penalty") or (isinstance(context, int) and context > 0)
 
 
-def qwen_verification_head(language: Any) -> tuple[Any, Callable[[mx.array], mx.array]]:
-    from mlx.nn import QuantizedEmbedding, QuantizedLinear
-    from mlx_vlm.models.qwen3_5.speculative_verifier import Qwen3_5ExactSpeculativeVerifier
+def qwen_verification_head(language: Any) -> tuple[Any, Callable[[Any], Any]]:
+    QuantizedEmbedding = import_module("mlx.nn").QuantizedEmbedding
+    QuantizedLinear = import_module("mlx.nn").QuantizedLinear
+    speculative = import_module("mlx_vlm.models.qwen3_5.speculative_verifier")
+    Qwen3_5ExactSpeculativeVerifier = speculative.Qwen3_5ExactSpeculativeVerifier
 
     embedding = language.model.embed_tokens
     if (
@@ -76,7 +78,7 @@ def qwen_verification_head(language: Any) -> tuple[Any, Callable[[mx.array], mx.
     if not verifier.can_quantized_head(head):
         raise ValueError("The full vocabulary verifier cannot use these weights")
 
-    from vision_projection import matrix_verifier
+    from .vision_projection import matrix_verifier
 
     try:
         matrix = matrix_verifier()
@@ -84,7 +86,7 @@ def qwen_verification_head(language: Any) -> tuple[Any, Callable[[mx.array], mx.
         matrix = None
         print(f"Matrix vocabulary projection unavailable: {exc}", file=sys.stderr)
 
-    def logits(hidden: mx.array) -> mx.array:
+    def logits(hidden: Any) -> Any:
         nonlocal matrix
         if matrix is not None:
             try:
@@ -103,7 +105,7 @@ def qwen_verification_head(language: Any) -> tuple[Any, Callable[[mx.array], mx.
     return head, logits
 
 
-def greedy_tokens(logits: mx.array) -> mx.array:
+def greedy_tokens(logits: Any) -> Any:
     # Match greedy sampling from the BF16 log-probabilities used by mlx-vlm.
     return mx.argmax(logits - mx.logsumexp(logits, axis=-1, keepdims=True), axis=-1)
 
@@ -118,8 +120,8 @@ def repetition_rows(history: list[int], block: list[int], context: int) -> list[
 
 
 def penalize_repeated_tokens(
-    logits: mx.array, history: list[int], block: list[int], penalty: float, context: int,
-) -> mx.array:
+    logits: Any, history: list[int], block: list[int], penalty: float, context: int,
+) -> Any:
     rows = repetition_rows(history, block, context)
     indices = mx.array([rows], dtype=mx.int32)
     original = mx.take_along_axis(logits, indices, axis=-1)
@@ -127,7 +129,7 @@ def penalize_repeated_tokens(
     return mx.put_along_axis(logits, indices, adjusted, axis=-1)
 
 
-def cpu_cache(cache: list[Any], positions: mx.array, tokens: mx.array) -> bytes:
+def cpu_cache(cache: list[Any], positions: Any, tokens: Any) -> bytes:
     """Encode the batch-one Qwen3.5 cache for llama.cpp b12441."""
     length = int(positions.shape[-1])
     if (
@@ -181,9 +183,9 @@ class ReviewCheckpoint:
 
     deferred_first_reply: bool = False
     tokens: tuple[int, ...] = ()
-    positions: mx.array | None = None
-    rope_deltas: mx.array | None = None
-    layers: tuple[tuple[mx.array, ...], ...] = ()
+    positions: Any | None = None
+    rope_deltas: Any | None = None
+    layers: tuple[tuple[Any, ...], ...] = ()
     started_under_gpu_pressure: bool | None = None
 
     def watch_opening(self, tokenizer: Any, tokens: list[int]) -> bool:
@@ -194,14 +196,14 @@ class ReviewCheckpoint:
         return len(tokens) < 8 and "```".startswith(opening)
 
     def remember(
-        self, ids: mx.array, positions: mx.array, rope_deltas: mx.array, cache: list[Any],
+        self, ids: Any, positions: Any, rope_deltas: Any, cache: list[Any],
     ) -> None:
         self.tokens = tuple(ids[0].tolist())
         self.positions, self.rope_deltas = positions, rope_deltas
         # ArraysCache.state is a mutable list. Retain the arrays before decoding advances it.
         self.layers = tuple(tuple(entry.state) for entry in cache)
 
-    def resume(self, ids: mx.array, model: Any, cache: list[Any]) -> mx.array | None:
+    def resume(self, ids: Any, model: Any, cache: list[Any]) -> Any | None:
         if self.positions is None or self.rope_deltas is None or ids.shape[1] < len(self.tokens):
             return None
         current = tuple(ids[0].tolist())
@@ -232,7 +234,7 @@ class ReviewCheckpoint:
         return positions
 
 
-def clear_winners(logits: mx.array, selected: mx.array) -> mx.array:
+def clear_winners(logits: Any, selected: Any) -> Any:
     """Leave ties and near-ties to the usual short-block decoder."""
     top = mx.take_along_axis(logits, selected[..., None], axis=-1).astype(mx.float32)
     margin = mx.maximum(0.125, mx.abs(top) / 64)
@@ -275,7 +277,7 @@ def matches_target_tail(
 
 class WuwaCpuDraft:
     def __init__(self, directory: Path, fingerprints: dict[str, str]) -> None:
-        from wuwa_mlx_prefill import ImagePrefixCache
+        from .wuwa_mlx_prefill import ImagePrefixCache
 
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if (
@@ -343,7 +345,7 @@ class WuwaCpuDraft:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wuwa-cpu-draft")
         self.used_cpu_draft = False
         self.previous_gpu_pressure: bool | None = None
-        self.vision_logits: Callable[[mx.array], mx.array] | None = None
+        self.vision_logits: Callable[[Any], Any] | None = None
         self.reported_vision = False
         self.image_prefix: ImagePrefixCache | None = (
             ImagePrefixCache() if self.candidate_token is not None else None
@@ -363,7 +365,7 @@ class WuwaCpuDraft:
             # the native decoder after one frame, while steady idle requests can start at once.
             sleep(0.020)
             load = self.gpu_load()
-        pressured = load < 0 or load >= _GPU_PRESSURE_PERCENT
+        pressured = bool(load < 0 or load >= _GPU_PRESSURE_PERCENT)
         self.previous_gpu_pressure = pressured
         if checkpoint is not None and first_read:
             # Keep high-load retries on one route. Requests started at idle can resample
@@ -378,7 +380,7 @@ class WuwaCpuDraft:
             self.release(self.handle)
             self.handle = None
 
-    def _sync(self, cache: list[Any], positions: mx.array, tokens: mx.array) -> None:
+    def _sync(self, cache: list[Any], positions: Any, tokens: Any) -> None:
         with mx.stream(mx.cpu):
             state = cpu_cache(cache, positions, tokens)
         if self.restore(self.handle, state, len(state)) != len(state):
@@ -399,13 +401,13 @@ class WuwaCpuDraft:
                 recent = tuple(dict.fromkeys(history[-context:]))
                 recent_count = len(recent)
                 recent_ids = (ctypes.c_int32 * recent_count)(*recent)
-            if candidates is not None:
+            if candidates is not None and self.candidate_token is not None:
                 token = self.candidate_token(
                     self.handle, position + index, token, penalty or 1.0, recent_ids, recent_count,
                     candidates.activation[index].ctypes.data, candidates.ids[index].ctypes.data,
                     candidates.ids.shape[1], candidates.cutoff[index:index + 1].ctypes.data,
                 )
-            elif recent_ids is not None:
+            elif recent_ids is not None and self.penalized_token is not None:
                 token = self.penalized_token(
                     self.handle, position + index, token, penalty, recent_ids, recent_count,
                 )
@@ -444,7 +446,7 @@ class WuwaCpuDraft:
         deferred = False
 
         def choose_steps(
-            ids: mx.array, target: Any, pixels: Any, mask: Any, **kwargs: Any,
+            ids: Any, target: Any, pixels: Any, mask: Any, **kwargs: Any,
         ) -> Iterator[tuple[int, Any]]:
             nonlocal watch_opening, deferred
             length = ids.shape[-1]
@@ -457,7 +459,7 @@ class WuwaCpuDraft:
             if self.vision_logits is None:
                 head, self.vision_logits = qwen_verification_head(target.language_model)
                 if self.candidate_token is not None:
-                    from vision_projection import CandidateProjection, matrix_verifier
+                    from .vision_projection import CandidateProjection, matrix_verifier
 
                     project = matrix_verifier()
                     if project is not None:
@@ -498,12 +500,12 @@ class WuwaCpuDraft:
         return result
 
     def _steps(
-        self, input_ids: mx.array, model: Any, pixel_values: Any, mask: Any, *,
-        max_tokens: int, vision_logits: Callable[[mx.array], mx.array], hint: tuple[int, ...],
+        self, input_ids: Any, model: Any, pixel_values: Any, mask: Any, *,
+        max_tokens: int, vision_logits: Callable[[Any], Any], hint: tuple[int, ...],
         checkpoint: ReviewCheckpoint | None = None,
         prefill_step_size: int | None = None, repetition_penalty: float | None = None,
         repetition_context_size: int = 64, **kwargs: Any,
-    ) -> Iterator[tuple[int, None]]:
+    ) -> Generator[tuple[int, None], None, None]:
         stream = import_module("mlx_vlm.generate.ar").generation_stream
         verifier: Any = import_module("mlx_vlm.models.qwen3_5.speculative_verifier")
         delta = import_module("mlx_vlm.models.qwen3_5.gated_delta")
@@ -554,7 +556,7 @@ class WuwaCpuDraft:
         def propose(
             position: int, token: int, count: int, stop: Event, history: list[int],
         ) -> tuple[list[int], DraftCandidates | None]:
-            from vision_projection import DraftCandidates
+            from .vision_projection import DraftCandidates
 
             candidates = (
                 DraftCandidates.allocate(count)
@@ -581,7 +583,7 @@ class WuwaCpuDraft:
             self._sync(cache, current_positions, current_tokens)
 
         def without_snapshots(*args: Any, state_steps: int | None = None, **options: Any) -> tuple[
-            mx.array, mx.array, None,
+            Any, Any, None,
         ]:
             output, state = delta.gated_delta_update(*args, **options)
             return output, state, None

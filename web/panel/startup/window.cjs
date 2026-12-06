@@ -1,7 +1,9 @@
 const path = require('node:path');
+const { createPageLoader } = require('./renderer.cjs');
 const { wechatAction } = require('./wechat-actions.cjs');
 
-function createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot, registerWindow, coordinator, shell, dialog }) {
+function createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot, registerWindow, coordinator, shell, dialog,
+  loadPage = createPageLoader(panelRoot) }) {
   let window;
   const show = () => {
     if (window && !window.isDestroyed()) { window.show(); window.focus(); return window; }
@@ -10,7 +12,7 @@ function createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot, registerWin
       ...(process.platform === 'darwin' ? { vibrancy: 'hud', visualEffectState: 'active' } : {}),
       webPreferences: { preload: path.join(panelRoot, 'startup/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     registerWindow(window);
-    window.loadFile(path.join(panelRoot, 'dist/setup.html'));
+    void loadPage(window, 'setup');
     window.on('closed', () => { window = null; if (!coordinator.state.completed) app.quit(); });
     window.on('focus', () => {
       if (coordinator.busy) coordinator.emit();

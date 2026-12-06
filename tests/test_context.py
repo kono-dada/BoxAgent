@@ -22,6 +22,9 @@ from boxagent.infrastructure.perception.qwen_mlx import (
     foreground_game,
 )
 
+VISION_WORKER = "boxagent.infrastructure.perception.window_summary_worker"
+CPU_DRAFT_MODULE = "boxagent.infrastructure.perception.wuwa_cpu_draft"
+
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_launch_forwards_the_optional_vision_bundle(self) -> None:
@@ -45,13 +48,16 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
                     ) as launch:
                         await observer._ensure_model()
                     observer.reply.assert_awaited_once_with(120)
-                    self.assertEqual(launch.call_args.args[7:], flags)
+                    self.assertEqual(launch.call_args.args, (
+                        str(executable), "-u", "-m",
+                        "boxagent.infrastructure.perception.window_summary_worker",
+                        str(root), *flags,
+                    ))
                 finally:
                     await observer.stop()
 
     def test_worker_uses_shared_acceleration_for_plain_and_structured_input(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        serve = runpy.run_path(str(script))["serve_mlx"]
+        serve = runpy.run_module(VISION_WORKER, alter_sys=True)["serve_mlx"]
         common = {"image": "clip.jpg", "analysis_prompt": "描述画面"}
         review = '{"observation":"最右侧的角色跳起。","observed_frames":[5,6],"scene":"fighting"}'
         moment = review.replace("fighting", "moment")
@@ -71,7 +77,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("sys.stdin", messages), patch("sys.stdout", output),
             patch.dict(serve.__globals__, {"summarize_image": generate}),
-            patch.dict("sys.modules", {"wuwa_cpu_draft": SimpleNamespace(
+            patch.dict("sys.modules", {CPU_DRAFT_MODULE: SimpleNamespace(
                 ReviewCheckpoint=lambda: SimpleNamespace(deferred_first_reply=False),
             )}),
         ):
@@ -93,8 +99,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_fenced_review_prioritizes_the_retry_and_preserves_the_full_fallback(self) -> None:
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1]
-                                    / "scripts/window_summary_worker.py"))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         summarize = worker["summarize_request"]
         req = {"image": "clip.jpg", "analysis_prompt": "复盘", "structured_review": True}
         primary = '{"scene":"settled","observation":"角色停下。","observed_frames":[1,6]}'
@@ -113,7 +118,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             generate = Mock(side_effect=results)
             with (
                 patch.dict(summarize.__globals__, {"summarize_image": generate}),
-                patch.dict("sys.modules", {"wuwa_cpu_draft": SimpleNamespace(
+                patch.dict("sys.modules", {CPU_DRAFT_MODULE: SimpleNamespace(
                     ReviewCheckpoint=Mock(return_value=state),
                 )}),
             ):
@@ -130,10 +135,9 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(worker["fenced_review"](invalid))
 
     def test_vision_route_survives_a_frame_gap_and_is_shared_by_format_retries(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/wuwa_cpu_draft.py"
         modules = {"mlx": SimpleNamespace(core=Mock()), "mlx.core": Mock(), "numpy": Mock()}
         with patch.dict("sys.modules", modules):
-            worker = runpy.run_path(str(script))
+            worker = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
         choose, checkpoint = worker["WuwaCpuDraft"].under_gpu_pressure, worker["ReviewCheckpoint"]
         load = Mock(side_effect=[100, 75, 99, 40, 39, 35, 100, -1])
         draft = SimpleNamespace(previous_gpu_pressure=None, gpu_load=load)
@@ -159,12 +163,11 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wait.call_count, 2)
 
     def test_repeated_draft_must_match_every_token_on_an_independent_cache(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/wuwa_cpu_draft.py"
         arrays = SimpleNamespace(array=lambda values, dtype: values, int32=int,
                                  all=lambda value: SimpleNamespace(item=lambda: value))
         modules = {"mlx": SimpleNamespace(core=arrays), "mlx.core": arrays, "numpy": Mock()}
         with patch.dict("sys.modules", modules):
-            worker = runpy.run_path(str(script))
+            worker = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
         propose, verify = worker["repeated_tail"], worker["matches_target_tail"]
         self.assertEqual(propose(list(range(40)), 30), [])
         self.assertEqual(propose([1, 2, 3] * 12, 5), [1, 2, 3, 1, 2])
@@ -196,13 +199,12 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active.state, [13])
 
     def test_review_opening_preserves_eos_and_restores_tokenizer(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        worker = runpy.run_path(str(script))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         first = worker["generate_review_opening"]
         core = SimpleNamespace()
         with patch.dict("sys.modules", {"mlx": SimpleNamespace(core=core), "mlx.core": core,
                                         "numpy": SimpleNamespace()}):
-            draft_module = runpy.run_path(str(script.with_name("wuwa_cpu_draft.py")))
+            draft_module = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
             checkpoint = draft_module["ReviewCheckpoint"]
         pieces = {1: " ", 2: "`", 3: "``", 4: "{", 5: "}", 6: "```", 7: ""}
         eos = Mock(side_effect=lambda token: token == 7)
@@ -240,8 +242,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(tokenizer.stopping_criteria, eos)
 
     def test_review_feature_scope_ends_after_each_request(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        worker = runpy.run_path(str(script))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         summarize = worker["summarize_request"]
         scope = worker["_review_image"]
         seen: list[object] = []
@@ -276,8 +277,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(scope.get())
 
     def test_review_pixels_are_scoped_to_one_image(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/vision_inputs.py"
-        module = runpy.run_path(str(script))
+        module = runpy.run_module("boxagent.infrastructure.perception.vision_inputs")
         adapter = module["QwenImageInputs"]
         scope = module["for_review"]
         original = Mock(return_value={"pixel_values": "custom"})

@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 from copy import copy
-from typing import TYPE_CHECKING, Any
+from importlib import import_module
+from typing import Any, cast
 
 from PIL import Image
-
-if TYPE_CHECKING:
-    import numpy as np
-    from numpy.typing import NDArray
 
 
 class QwenImageInputs:
     def __init__(
-        self, original: Any, table: NDArray[np.float32], *, cache_for_review: bool = False,
+        self, original: Any, table: Any, *, cache_for_review: bool = False,
     ) -> None:
         self.original = original
         self.table = table
@@ -29,19 +26,19 @@ class QwenImageInputs:
             options or not isinstance(images, list) or len(images) != 1
             or not isinstance(images[0], Image.Image) or images[0].mode != "RGB"
         ):
-            return self.original(images=images, **options)
+            return cast(dict[str, Any], self.original(images=images, **options))
         if self._prepared is not None:
             return self._prepared
         data = self._pack(images[0])
         if self.cache_for_review:
-            import mlx.core as mx
+            mx = import_module("mlx.core")
 
             data["pixel_values"] = mx.array(data["pixel_values"])
             self._prepared = data
         return data
 
     def _pack(self, image: Image.Image) -> dict[str, Any]:
-        import numpy as np
+        np = import_module("numpy")
 
         height, width = self.original._resolved_size(image.height, image.width)
         if (width, height) != image.size:
@@ -56,16 +53,17 @@ class QwenImageInputs:
 
 
 def enable_image_inputs(processor: Any) -> None:
-    import numpy as np
+    np = import_module("numpy")
 
     try:
-        from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import Qwen3VLImageProcessor
-    except ImportError:
+        qwen_images = import_module("mlx_vlm.models.qwen3_vl.processing_qwen3_vl")
+        Qwen3VLImageProcessor = qwen_images.Qwen3VLImageProcessor
+    except (ImportError, AttributeError):
         return
 
     source = getattr(processor, "image_processor", None)
     if (
-        type(source) is Qwen3VLImageProcessor
+        source is not None and type(source) is Qwen3VLImageProcessor
         and callable(getattr(source, "_resolved_size", None))
         and (source.patch_size, source.merge_size, source.temporal_patch_size) == (16, 2, 2)
         and source.do_rescale and source.do_normalize

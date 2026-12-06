@@ -80,7 +80,7 @@ def create_intent_reference(app_settings: Settings) -> IntentReference:
         workspace=app_settings.root,
         command=[
             str(app_settings.jev_mem_python),
-            str(app_settings.root / "scripts/intent_worker.py"),
+            "-m", "boxagent.infrastructure.memory.intent_worker",
         ],
         decision_api_key=app_settings.decision_api_key,
         decision_base_url=app_settings.decision_base_url,

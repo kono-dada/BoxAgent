@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TextIO, TypedDict
 
+from boxagent.core.paths import SOURCE_ROOT
 from boxagent.domain.memory.visual import VisualFrame
 from boxagent.infrastructure.perception.windows import WindowInfo, WindowRect
 
@@ -166,9 +167,7 @@ class WindowSummary:
                 else ".runtime/vision-venv/bin/python"
             )
         )
-        self.worker_script = Path(
-            worker_script or self.workspace / "scripts/window_summary_worker.py"
-        )
+        self.worker_script = Path(worker_script) if worker_script is not None else None
         self.log_path = Path(log_path or self.workspace / ".runtime/pet/context-worker.log")
         self.max_size = max_size
         self.process: asyncio.subprocess.Process | None = None
@@ -218,16 +217,16 @@ class WindowSummary:
             raise RuntimeError("缺少本地视觉环境或模型")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.model_errors = self.log_path.open("a")
-        command = [
-            "uv", "run", "--no-project", "--python", str(self.python),
-            str(self.worker_script), str(self.model),
-        ]
+        worker = ([str(self.worker_script)] if self.worker_script is not None else
+                  ["-m", "boxagent.infrastructure.perception.window_summary_worker"])
+        command = [str(self.python), "-u", *worker, str(self.model)]
         if self.vision_bundle is not None:
             command.extend(("--review-coreml-bundle", str(self.vision_bundle)))
         self.process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=self.model_errors,
-            env={**os.environ, "HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"})
+            env={**os.environ, "PYTHONPATH": str(SOURCE_ROOT), "HF_HUB_OFFLINE": "1",
+                 "TOKENIZERS_PARALLELISM": "false"})
         await self.reply(120)
 
     async def _infer(self, path: Path, question: str = "", *, analysis_prompt: str = "",

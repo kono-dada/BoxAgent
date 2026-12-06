@@ -3,10 +3,6 @@ on:
   push:
     branches:
       - main
-      - codex/onboarding-packaging
-      - codex/game-web-search
-      - codex/multimodal-memory
-      - codex/python-quality-baseline
   pull_request:
 jobs:
   panel:
@@ -19,9 +15,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: pnpm --dir web/panel install --frozen-lockfile --registry=https://registry.npmjs.org
-      - run: pnpm --dir web/panel build
-      - run: pnpm --dir web/panel test
+      - run: pnpm install --frozen-lockfile --registry=https://registry.npmjs.org
+      - run: make check-panel
+      - run: make check-vrm
   python:
     runs-on: macos-latest
     steps:
@@ -30,10 +26,11 @@ jobs:
       - run: brew install portaudio
       - id: sync
         run: uv sync --locked
-      - run: uv run --locked ruff check
+      - run: make check-version
+      - run: make lint
       - if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run --locked mypy
+        run: make mypy
       - if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run --locked pytest
+        run: make test
       - if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uvx --from pyright==1.1.414 pyright --pythonpath "$(uv python find)"
+        run: make pyright

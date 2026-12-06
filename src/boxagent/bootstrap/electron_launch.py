@@ -70,9 +70,10 @@ def run_electron(settings: Settings, arguments: list[str]) -> int:
         / "node_modules/electron/dist"
         / ("electron.exe" if sys.platform == "win32" else "Electron.app/Contents/MacOS/Electron")
     )
-    if not executable.is_file() or not all(
+    renderer_ready = bool(os.environ.get("VITE_DEV_SERVER_URL", "").strip()) or all(
         (panel / "dist" / name).is_file() for name in ("index.html", "companion.html", "pet.html")
-    ):
+    )
+    if not executable.is_file() or not renderer_ready:
         raise RuntimeError(
             "请先运行 scripts/install.ps1（Windows）或 ./scripts/install.sh（macOS）安装并构建 "
             "Electron 桌宠。"

@@ -10,9 +10,10 @@ from boxagent.bootstrap.settings import load_settings
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
+@pytest.mark.parametrize("dev", [False, True])
 def test_launch_passes_runtime_and_arguments_without_shell(
-    tmp_path: Path, monkeypatch, platform: str
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, dev: bool
+) -> None:
     monkeypatch.setattr("boxagent.bootstrap.electron_launch.sys.platform", platform)
     panel = tmp_path / "web/panel"
     executable = (
@@ -26,9 +27,14 @@ def test_launch_passes_runtime_and_arguments_without_shell(
     )
     executable.parent.mkdir(parents=True)
     executable.touch()
-    (panel / "dist").mkdir()
-    for name in ("index", "pet", "companion"):
-        (panel / f"dist/{name}.html").write_text("fixture")
+    dev_url = "http://127.0.0.1:5173/"
+    if dev:
+        monkeypatch.setenv("VITE_DEV_SERVER_URL", dev_url)
+    else:
+        monkeypatch.delenv("VITE_DEV_SERVER_URL", raising=False)
+        (panel / "dist").mkdir()
+        for name in ("index", "pet", "companion"):
+            (panel / f"dist/{name}.html").write_text("fixture")
     settings = replace(load_settings(), root=tmp_path, data_dir=tmp_path / "data")
     from subprocess import CompletedProcess
     monkeypatch.setattr("boxagent.bootstrap.electron_launch.subprocess.run",
@@ -51,6 +57,7 @@ def test_launch_passes_runtime_and_arguments_without_shell(
         env = launch.call_args.kwargs["env"]
     assert json.loads(env["BOXAGENT_DESKTOP_ARGS"]) == ["--pet", "a path with spaces"]
     assert env["BOXAGENT_DATA_DIR"] == str(settings.data_dir)
+    assert env.get("VITE_DEV_SERVER_URL") == (dev_url if dev else None)
 
 
 
@@ -60,9 +67,9 @@ def test_missing_build_reports_installation(tmp_path: Path):
         run_electron(settings, [])
 
 
-def test_start_command_does_not_rebuild_but_dev_does():
+def test_start_uses_built_pages_and_dev_starts_vite() -> None:
     scripts = json.loads(
         (Path(__file__).resolve().parents[1] / "web/panel/package.json").read_text()
     )["scripts"]
     assert scripts["start"] == "node scripts/launch.cjs"
-    assert "build" in scripts["dev"]
+    assert scripts["dev"] == "node scripts/dev.mjs"

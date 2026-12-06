@@ -8,16 +8,16 @@
 
 ## Python 入口
 
-`scripts/computer_use.py` 是可独立运行、也可导入的 Python 协议实现。仅使用标准库，由 uv 管理 Python 环境，不需要 API Key、Node 或 Codex 模型。仍需本机安装 Computer Use 执行器并具备相应系统权限。
+`scripts/archive/computer_use.py` 是可独立运行、也可导入的 Python 协议实现。仅使用标准库，由 uv 管理 Python 环境，不需要 API Key、Node 或 Codex 模型。仍需本机安装 Computer Use 执行器并具备相应系统权限。
 
 **当前状态：握手和工具列表已通过，真实界面读取未通过，因此 Python 版尚不能作为可用执行器。** 本机实测中，默认 `asyncio.create_subprocess_exec` 启动方式多次在首次 `get_app_state` 超时；对照的 Node 探针成功。进程启动对照中使用 `close_fds=False` 后，执行器明确返回 `Computer Use server error -10000: Sender process is not authenticated`。该启动参数未保留在最终代码中，也未尝试绕过认证。尚不能确定默认启动方式超时与该认证错误是否同一原因。
 
 ```sh
 # 只握手并列出工具，不操作 App。
-uv run --script scripts/computer_use.py
+uv run --script scripts/archive/computer_use.py
 
 # 计算器演示入口；当前机器上该 Python 路径未通过，预计可能超时。
-uv run --script scripts/computer_use.py --demo --allow-calculator-once
+uv run --script scripts/archive/computer_use.py --demo --allow-calculator-once
 ```
 
 可复用的接口是 `ComputerUse` 异步上下文管理器，提供 `list_tools()`、`get_app_state(app)`、`call(tool, **arguments)` 和 `text(result)`。宿主通过异步 `approve(params)` 回调承接 App 授权；默认拒绝。回调返回 `True` 仅适用于不需要额外内容的空表单，不能代替复杂表单或身份验证。示例的许可仅精确匹配计算器。
@@ -69,7 +69,7 @@ async def read_calculator(approve):
 
 Python 类现在单独抛出 `ComputerUseAuthenticationError`，不会把认证失败报告为计算器授权被拒绝，也不会悄悄切换另一种调用身份。当前尚未找到允许第三方 Python 宿主注册的公开入口，纯 Python 直连不能标为完成。
 
-复现脚本为 `scripts/diagnose_computer_use_transport.py`。这是启动方式对照工具，包含实验性的私有 Popen 覆盖与 Darwin ctypes 调用，不是正式客户端依赖。静态符号证据保存在 `.runtime/private/artifacts/computer-use/python-diagnosis/authentication-symbols.txt`；诊断 JSONL 只记录计算器结果摘要与元数据，不保存截图数据。
+复现脚本为 `scripts/archive/diagnose_computer_use_transport.py`。这是启动方式对照工具，包含实验性的私有 Popen 覆盖与 Darwin ctypes 调用，不是正式客户端依赖。静态符号证据保存在 `.runtime/private/artifacts/computer-use/python-diagnosis/authentication-symbols.txt`；诊断 JSONL 只记录计算器结果摘要与元数据，不保存截图数据。
 
 参考：Apple 区分 [父进程与负责进程的审计令牌](https://developer.apple.com/documentation/endpointsecurity/es_process_t)；[libuv 的进程启动实现](https://raw.githubusercontent.com/libuv/libuv/v1.51.0/src/unix/process.c)显示其在 macOS 上的 socketpair 和 posix_spawn 设置。这两份资料解释系统概念及对照方法，不构成 OpenAI 对第三方接入的支持声明。
 
@@ -88,14 +88,14 @@ Python 类现在单独抛出 `ComputerUseAuthenticationError`，不会把认证�
 使用系统已有 Node，不需要安装依赖。命令从项目根目录运行。
 
 ```sh
-node scripts/probe-computer-use.mjs
-node scripts/probe-computer-use.mjs --calculator-state
+node scripts/archive/probe-computer-use.mjs
+node scripts/archive/probe-computer-use.mjs --calculator-state
 ```
 
 第二条命令会记录授权请求并拒绝它。只有用户明确同意本次访问计算器时，使用：
 
 ```sh
-node scripts/probe-computer-use.mjs --calculator-state --allow-calculator-once
+node scripts/archive/probe-computer-use.mjs --calculator-state --allow-calculator-once
 ```
 
 在 Codex 沙箱内运行时，启动本地 App 内的执行器需要通过沙箱外执行审批。探针 20 秒超时，退出时终止自己启动的 MCP 子进程。图片仅记录格式与编码长度，不写入日志。
@@ -113,8 +113,8 @@ node scripts/probe-computer-use.mjs --calculator-state --allow-calculator-once
 用户授权操作计算器后，可运行：
 
 ```sh
-node scripts/verify-computer-use.mjs
-node scripts/verify-computer-use.mjs --cancel
+node scripts/archive/verify-computer-use.mjs
+node scripts/archive/verify-computer-use.mjs --cancel
 ```
 
 这两个命令会改变计算器当前输入。取消实验结束时当前输入为 `8642`。
@@ -143,10 +143,10 @@ node scripts/verify-computer-use.mjs --cancel
 复现通过的路径（使用本机 Codex 登录额度）：
 
 ```sh
-node scripts/verify-computer-use-agent.mjs --bridge
+node scripts/archive/verify-computer-use-agent.mjs --bridge
 ```
 
-相关文件：`scripts/computer-use-mcp-client.mjs`、`scripts/verify-computer-use-agent.mjs`；证据为 `.runtime/private/artifacts/computer-use/agent-bridge/events.jsonl`。另保留 `agent-first-attempt.log` 和 `agent-native-handshake-failure.log` 作为失败边界记录。不加 `--bridge` 是尚未通过的直接 MCP 配置路径。
+相关文件：`scripts/archive/computer-use-mcp-client.mjs`、`scripts/archive/verify-computer-use-agent.mjs`；证据为 `.runtime/private/artifacts/computer-use/agent-bridge/events.jsonl`。另保留 `agent-first-attempt.log` 和 `agent-native-handshake-failure.log` 作为失败边界记录。不加 `--bridge` 是尚未通过的直接 MCP 配置路径。
 
 ## 结论边界
 

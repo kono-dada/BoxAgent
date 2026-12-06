@@ -6,6 +6,10 @@ BOXAGENT_ROOT=$PWD
 . "$BOXAGENT_ROOT/scripts/runtime-env.sh"
 git lfs install --local
 git lfs pull
-pnpm --dir web/vrm install --frozen-lockfile --store-dir "$BOXAGENT_PNPM_STORE"
-pnpm --dir web/vrm build
+install_options=(--frozen-lockfile)
+if [[ -n ${BOXAGENT_PNPM_STORE:-} ]]; then
+    install_options+=(--store-dir "$BOXAGENT_PNPM_STORE")
+fi
+pnpm install "${install_options[@]}"
+pnpm --filter boxagent-vrm build
 printf '%s\n' '3D 资源已准备完成，可以运行 ./启动桌宠.command。'

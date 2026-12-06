@@ -24,6 +24,7 @@ const {
   linkedFrames,
   clampFrames,
 } = require("./layout.cjs");
+const { createPageLoader } = require("../startup/renderer.cjs");
 const { WindowGeometry } = require("./window-geometry.cjs");
 const { MusicMonitor } = require("./music-monitor.cjs");
 const { WAKE_PHRASE, WakeWord, wakeReply } = require("./wake-word.cjs");
@@ -49,6 +50,7 @@ class DesktopHost {
     showCamera,
     broadcast,
     registerWindow,
+    loadPage = createPageLoader(path.resolve(__dirname, "..")),
     wakeAllowed = () => true,
   }) {
     Object.assign(this, {
@@ -60,6 +62,7 @@ class DesktopHost {
       showCamera,
       broadcast,
       registerWindow,
+      loadPage,
       wakeAllowed,
     });
     this.state = {};
@@ -152,7 +155,7 @@ class DesktopHost {
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: macPanel });
     this.setCompanionLevel(window, level, this.isSceneDisplay());
     window.on("closed", () => this.windows.delete(window));
-    window.loadFile(path.join(__dirname, `../dist/${page}.html`));
+    void this.loadPage(window, page);
     return window;
   }
   setCompanionLevel(window, level, scene) {

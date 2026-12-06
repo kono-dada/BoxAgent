@@ -171,6 +171,9 @@ class ArchitectureTests(unittest.TestCase):
             "infrastructure/memory/jev_mem/worker.py",
             "infrastructure/audio/pyaudio.py",
             "infrastructure/perception/qwen_mlx.py",
+            "infrastructure/perception/window_summary_worker.py",
+            "infrastructure/memory/intent_worker.py",
+            "infrastructure/memory/memory_write_worker.py",
             "infrastructure/environment/local_system.py",
             "infrastructure/persistence/jsonl_session_repository.py",
             "infrastructure/persistence/jsonl_context_ledger.py",
@@ -236,6 +239,15 @@ class ArchitectureTests(unittest.TestCase):
                 "interfaces", "engine")
             if not allowed:
                 offenders.append(str(relative))
+        self.assertEqual(offenders, [])
+
+    def test_installed_infrastructure_does_not_import_checkout_scripts(self) -> None:
+        offenders = [
+            f"{path.relative_to(PACKAGE)} -> {imported}"
+            for path in (PACKAGE / "infrastructure").rglob("*.py")
+            for imported in imports(path)
+            if imported == "scripts" or imported.startswith("scripts.")
+        ]
         self.assertEqual(offenders, [])
 
     def test_production_implementations_are_constructed_in_bootstrap(self):

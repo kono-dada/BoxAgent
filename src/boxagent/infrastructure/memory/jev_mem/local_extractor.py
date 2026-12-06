@@ -17,7 +17,7 @@ from time import monotonic
 from types import TracebackType
 from typing import Protocol
 
-from boxagent.core.paths import RESOURCE_ROOT, SOURCE_ROOT
+from boxagent.core.paths import SOURCE_ROOT
 from boxagent.domain.memory.policy import contains_secret
 
 from .core.entity_extraction import extract_entities
@@ -200,7 +200,7 @@ class LocalMlxMemoryExtractor:
         )
         self.python = Path(python or default_python).expanduser()
         self.model = Path(model or MODEL_PATH).expanduser()
-        self.worker_script = Path(worker_script or RESOURCE_ROOT / "scripts/memory_write_worker.py")
+        self.worker_script = Path(worker_script) if worker_script is not None else None
         self.startup_timeout = startup_timeout
         self.request_timeout = request_timeout
         self.telemetry = ExtractionTelemetry()
@@ -280,8 +280,10 @@ class LocalMlxMemoryExtractor:
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",
         }
+        worker = ([str(self.worker_script)] if self.worker_script is not None else
+                  ["-m", "boxagent.infrastructure.memory.memory_write_worker"])
         self._process = subprocess.Popen(
-            [str(self.python), "-u", str(self.worker_script), "--model", str(self.model)],
+            [str(self.python), "-u", *worker, "--model", str(self.model)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,

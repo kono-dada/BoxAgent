@@ -195,7 +195,7 @@ def run(transport, settle=0):
             if stream:
                 stream.close()
         output = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / ".runtime/private/artifacts/computer-use/python-diagnosis"
         )
         output.mkdir(parents=True, exist_ok=True)

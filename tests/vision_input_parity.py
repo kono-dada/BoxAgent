@@ -1,6 +1,7 @@
 """Check exact parity with the installed Qwen image processor using the vision interpreter."""
 
 import runpy
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +12,8 @@ from PIL import Image
 
 def main() -> None:
     repo = Path(__file__).resolve().parents[1]
-    adapter = runpy.run_path(str(repo / "scripts/vision_inputs.py"))
+    sys.path.insert(0, str(repo / "src"))
+    adapter = runpy.run_module("boxagent.infrastructure.perception.vision_inputs", alter_sys=True)
     original = Qwen3VLImageProcessor()
     processor = SimpleNamespace(image_processor=original)
     adapter["enable_image_inputs"](processor)

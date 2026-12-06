@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from functools import lru_cache, partial
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from vision_decode import MetalDraft
-    from wuwa_cpu_draft import ReviewCheckpoint, WuwaCpuDraft
+    from .vision_decode import MetalDraft
+    from .wuwa_cpu_draft import ReviewCheckpoint, WuwaCpuDraft
 
 SUMMARY_PROMPT = (
     "用简体中文简洁概括截图中正在显示的主要内容。请用完整句子表达。"
@@ -128,8 +128,8 @@ def summarize_image(
     checkpoint: ReviewCheckpoint | None = None, review_image: ImageFeatures | None = None,
 ) -> Any:
     """产品与离线验收共用提示词及解码配置。"""
-    from mlx_vlm.generate.dispatch import generate
-    from mlx_vlm.prompt_utils import apply_chat_template
+    generate = import_module("mlx_vlm.generate.dispatch").generate
+    apply_chat_template = import_module("mlx_vlm.prompt_utils").apply_chat_template
 
     prompt: Any = apply_chat_template(
         processor, config, analysis_prompt or image_prompt(question),
@@ -172,7 +172,7 @@ def summarize_image(
 
 def load_vision_draft(directory: Path, model_path: Path) -> WuwaCpuDraft | None:
     try:
-        from wuwa_cpu_draft import WuwaCpuDraft, source_fingerprints
+        from .wuwa_cpu_draft import WuwaCpuDraft, source_fingerprints
 
         draft = WuwaCpuDraft(directory, source_fingerprints(model_path))
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -188,7 +188,7 @@ def close_vision_draft(startup: Future[WuwaCpuDraft | None]) -> None:
 
 
 def vision_qkv_kernel() -> Any:
-    import mlx.core as mx
+    mx = import_module("mlx.core")
 
     return mx.fast.metal_kernel(
         name="boxagent_vision_qkv_rotary",
@@ -222,7 +222,7 @@ def vision_qkv_kernel() -> Any:
 def fused_vision_qkv(
     kernel: Any, projected: Any, rotary: Any, heads: int, dims: int
 ) -> tuple[Any, Any, Any]:
-    import mlx.core as mx
+    mx = import_module("mlx.core")
 
     seq = projected.shape[0]
     shape = (1, heads, seq, dims)
@@ -239,10 +239,10 @@ def fused_vision_qkv(
 
 def enable_vision_kernel(model: Any) -> None:
     """Fuse layout and RoPE for large single-image Qwen inputs."""
-    import mlx.core as mx
-    import mlx.nn as nn
-    from mlx_vlm.models.base import ensure_fused_sdpa
-    from mlx_vlm.models.qwen3_vl.vision import Attention
+    mx = import_module("mlx.core")
+    nn = import_module("mlx.nn")
+    ensure_fused_sdpa = import_module("mlx_vlm.models.base").ensure_fused_sdpa
+    Attention = import_module("mlx_vlm.models.qwen3_vl.vision").Attention
 
     if getattr(model.config, "model_type", None) != "qwen3_5" or mx.default_device() != mx.gpu:
         return
@@ -262,8 +262,13 @@ def enable_vision_kernel(model: Any) -> None:
         print(f"Local vision Metal kernel unavailable: {exc}", file=sys.stderr)
         return
 
-    class FusedAttention(nn.Module):
-        def __init__(self, original: Attention) -> None:
+    if TYPE_CHECKING:
+        from .mlx_types import Module
+    else:
+        Module = nn.Module
+
+    class FusedAttention(Module):
+        def __init__(self, original: Any) -> None:
             super().__init__()
             self.original = original
 
@@ -284,9 +289,12 @@ def enable_vision_kernel(model: Any) -> None:
 
 def enable_vision_prefill(model: Any) -> None:
     """Compile the full image tower and overlap it with CPU position indexing."""
-    import mlx.core as mx
-    from mlx_vlm.models.base import InputEmbeddingsFeatures
-    from mlx_vlm.models.qwen3_5.qwen3_5 import Model
+    mx = import_module("mlx.core")
+    if TYPE_CHECKING:
+        from .mlx_types import InputEmbeddingsFeatures
+    else:
+        InputEmbeddingsFeatures = import_module("mlx_vlm.models.base").InputEmbeddingsFeatures
+    Model = import_module("mlx_vlm.models.qwen3_5.qwen3_5").Model
 
     if type(model) is not Model or mx.default_device() != mx.gpu:
         return
@@ -312,7 +320,6 @@ def enable_vision_prefill(model: Any) -> None:
         boundaries = mx.array([0, height * width], dtype=mx.int32)
         mx.eval(position, rotary)
 
-        @mx.compile
         def encode(patches: Any) -> Any:
             # Keep Conv3d's reduction order. A flattened GEMM can change BF16
             # patch values enough to lose a visible detail by the final layer.
@@ -321,10 +328,10 @@ def enable_vision_prefill(model: Any) -> None:
                 hidden = block(hidden, cu_seqlens=boundaries, rotary_pos_emb=rotary)
             return tower.merger(hidden)
 
-        return encode
+        return cast(Callable[[Any], Any], mx.compile(encode))
 
     def encode_pixels(pixels: Any, height: int, width: int, grid_dtype: Any) -> Any:
-        import numpy as np
+        np = import_module("numpy")
 
         shape = (height, width, grid_dtype)
         encode = encoder(height, width, grid_dtype)
@@ -428,9 +435,9 @@ def main() -> None:
         draft_startup = None
         metal_draft = None
         with contextlib.redirect_stdout(sys.stderr):
-            from mlx_vlm.utils import load
-            from vision_inputs import enable_image_inputs
-            from wuwa_mlx_prefill import enable_delta_prefill, enable_language_prefill
+            load = import_module("mlx_vlm.utils").load
+            from .vision_inputs import enable_image_inputs
+            from .wuwa_mlx_prefill import enable_delta_prefill, enable_language_prefill
 
             model, processor = load(str(args.model))
             if getattr(model.config, "model_type", None) == "qwen3_5":
@@ -442,7 +449,7 @@ def main() -> None:
             if not isinstance(config, dict):
                 config = vars(config)
             if args.vision_bundle is not None and config.get("model_type") == "qwen3_5":
-                from vision_decode import MetalDraft
+                from .vision_decode import MetalDraft
 
                 text_bundle = args.vision_bundle / "text"
                 cpu_directory = text_bundle / "cpu-draft"
@@ -469,12 +476,12 @@ def summarize_request(
         options = {**options, "prefill_step_size": VISION_PREFILL_STEP_SIZE}
     structured = request.get("structured_review") is True and bool(analysis_prompt)
     if structured and hasattr(processor, "image_processor"):
-        from vision_inputs import for_review
+        from .vision_inputs import for_review
 
         processor = for_review(processor)
     checkpoint = None
     if structured and draft is not None:
-        from wuwa_cpu_draft import ReviewCheckpoint
+        from .wuwa_cpu_draft import ReviewCheckpoint
 
         checkpoint = ReviewCheckpoint()
     decode = partial(
@@ -523,7 +530,8 @@ def serve_mlx(
 def windows_main() -> None:
     """Use Transformers locally on Windows; MLX remains confined to macOS."""
     with contextlib.redirect_stdout(sys.stderr):
-        from transformers import AutoModelForImageTextToText, AutoProcessor
+        AutoModelForImageTextToText = import_module("transformers").AutoModelForImageTextToText
+        AutoProcessor = import_module("transformers").AutoProcessor
 
         torch = import_module("torch")
         # Small CPU inference is slower when native kernels oversubscribe cores.

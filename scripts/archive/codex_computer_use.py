@@ -24,7 +24,7 @@ class CodexComputerUse(ComputerUse):
         self.thread_id = None
 
     async def __aenter__(self):
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         pinned = root / ".runtime/codex-0.153.0/codex"
         executable = shutil.which(self.codex_bin or str(pinned))
         if not executable:

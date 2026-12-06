@@ -97,11 +97,11 @@ VRM 窗口为 252 × 182 点，额外宽度是长发甩动的透明留白，竖�
 ## 验证
 
 ```sh
-pnpm --dir web/vrm test
-uv run --script scripts/pet.py --check
-BOXAGENT_VRM_CONTROLS_ONLY=1 uv run --script scripts/pet.py --check-vrm-ui
+pnpm --filter boxagent-vrm test
+./scripts/run-pet.sh --check
+BOXAGENT_VRM_CONTROLS_ONLY=1 ./scripts/run-pet.sh --check-vrm-ui
 BOXAGENT_VRM_CONTROLS_ONLY=1 BOXAGENT_VRM_PET_DIR=assets/vrm/models/zome \
-  uv run --script scripts/pet.py --check-vrm-ui
+  ./scripts/run-pet.sh --check-vrm-ui
 ```
 
 单元检查覆盖 10 秒待机抽样、交互中暂停计时、能量对摆幅与速度的响应、Boltzmann 概率及十万次固定种子抽样、按下即进入 Drag、短按 0.30 秒保持、持续移动不重置保持时间、Drag 优先级和退出恢复。骨架测试检查上身/手臂姿态保留、髋部位移和脚部旋转按轨道求值、脚能随动作移动，以及连续数百帧后的摆动和位置不累积。

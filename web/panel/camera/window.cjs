@@ -18,9 +18,10 @@ function assetPath(url, root, panelRoot = path.join(root, 'web/panel')) {
 }
 
 class CameraWindow {
-  constructor({ root, panelRoot, client, registerWindow, onState = () => {} }) {
+  constructor({ root, panelRoot, client, registerWindow, devOrigin = null, onState = () => {} }) {
     Object.assign(this, { root, client, registerWindow, onState });
     this.window = null;
+    this.url = new URL('/camera.html', devOrigin || origin).href;
     this.token = '';
     this.allowed = false;
     this.generation = 0;
@@ -37,7 +38,7 @@ class CameraWindow {
       } catch { return new Response('Invalid asset', { status: 400 }); }
     });
     const trusted = (contents) => this.allowed && contents === this.window?.webContents
-      && contents.getURL() === `${origin}/camera.html`;
+      && contents.getURL() === this.url;
     this.session.setPermissionCheckHandler((contents, permission, _origin, details) =>
       trusted(contents) && permission === 'media' && details.mediaType === 'video');
     this.session.setPermissionRequestHandler((contents, permission, callback, details) =>
@@ -104,12 +105,13 @@ class CameraWindow {
       if (initialLoad) { initialLoad = false; return; }
       void this.stop();
     });
-    void window.loadURL(`${origin}/camera.html`).catch((error) => {
+    void window.loadURL(this.url).catch((error) => {
       if (this.window === window) void this.stop(String(error.message || error));
     });
   }
   async request(event, method, payload = {}) {
-    if (event.sender !== this.window?.webContents || event.senderFrame !== event.sender.mainFrame)
+    if (event.sender !== this.window?.webContents || event.senderFrame !== event.sender.mainFrame
+      || event.sender.getURL() !== this.url)
       throw Error('Camera request from untrusted window');
     if (method === 'ready') {
       this.rendererReady = true;

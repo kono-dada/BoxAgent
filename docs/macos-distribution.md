@@ -42,10 +42,9 @@ Python 字节码缓存通过 `PYTHONPYCACHEPREFIX` 写到用户的 `runtimes/pyc
 
 ```sh
 git lfs pull
-pnpm --dir web/vrm install --frozen-lockfile
-pnpm --dir web/panel install --frozen-lockfile
+pnpm install --frozen-lockfile
 export BOXAGENT_AOQ_SDK_DIR=/absolute/path/to/frameworks
-pnpm --dir web/panel dist:mac
+pnpm --filter boxagent-panel dist:mac
 ```
 
 入口构建 VRM 和 React，准备可迁移 CPython、三个隔离环境的 wheel 和摘要，修复非系统动态库路径，检查原生代码，制作 app 与 DMG。制作缓存位于 `.runtime/package-cache`，按输入锁、制作配方、Python 和签名身份隔离；完整摘要验证后才复用。`input-wheels.json` 保存制作前 wheel 摘要；由源代码构建的 PyAudio wheel 属于制作输入，不冒充上游原始 wheel。
@@ -73,7 +72,7 @@ hdiutil verify BoxAgent-0.1.2-macos-arm64-setup.dmg
 ```sh
 export BOXAGENT_SIGN_IDENTITY='Developer ID Application: Your Team (TEAMID)'
 export BOXAGENT_NOTARY_PROFILE='BoxAgent-Notary'
-pnpm --dir web/panel dist:mac
+pnpm --filter boxagent-panel dist:mac
 ```
 
 正式模式签名原生 wheel、Python、Framework 和 Electron，更新实际资源摘要，然后公证 app 和 DMG、staple 并检查 Gatekeeper。任何一步失败停止制作。签名身份变化必须重新准备 wheel，不能在 `--reuse-resources` 时假设旧 wheel 已符合新身份。
@@ -83,8 +82,8 @@ pnpm --dir web/panel dist:mac
 ```sh
 uvx --from pyright==1.1.414 pyright
 UV_CACHE_DIR=/tmp/uvcache uv run --with pytest python -m pytest -q
-pnpm --dir web/panel build
-pnpm --dir web/panel test
+pnpm --filter boxagent-panel build
+pnpm --filter boxagent-panel test
 web/panel/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron web/panel/tests/onboarding-smoke.cjs
 node scripts/verify-packaged-app.mjs .runtime/package-build/mac-arm64/BoxAgent.app
 node scripts/smoke-packaged-app.mjs .runtime/package-build/mac-arm64/BoxAgent.app --models

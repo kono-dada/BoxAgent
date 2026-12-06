@@ -3108,3 +3108,17 @@ Ruff、mypy、使用项目解释器的 Pyright 通过。pytest 858 通过、38 �
 沿用现有的微信连接、上下文查看和桌面宿主，在当前 main 工作树接入后台整理及历史记录、自动准入审计、知识图谱、选择性助手记忆、任务结果和删除后的来源清理。保留英文微信设置文案和记忆引擎的兼容性回归。以后从本机 main 启动时可直接读取该工作树的 AOQ SDK。[整理队列回归](../tests/test_memory_curator.py) · [准入回归](../tests/test_memory_admission.py) · [图谱回归](../web/panel/tests/memory-knowledge-graph.test.cjs)
 
 Ruff、mypy 和 Pyright 通过。pytest 879 项通过、45 项跳过、164 个子测试通过，Jev 环境补测 45 项和 24 个子测试通过。面板 203 项测试和构建通过。真实语音下的整理结果和麦克风回声仍需本机交互复测。
+
+### 2026-12-07 · 统一桌宠依赖、版本和开发检查
+
+桌宠启动和 macOS 打包原先各自依赖脚本锁文件，项目检查使用另一份锁。源码安装、启动和打包现共用 `uv.lock`。保留旧 Dev 的 PyObjC 版本和已用的 SOCKS 支持。产品版本以 `pyproject.toml` 为准，当前沿用 0.1.2，Electron 固定为原锁中的 38.8.6。根目录提供 `make dev` 和 `make check`，CI 在 main 推送和 PR 上检查面板及 VRM。[开发入口](../Makefile) · [启动回归](../tests/test_installation.py)
+
+Ruff、mypy 和 Pyright 通过。pytest 883 项通过、45 项跳过、152 个子测试通过。面板和 VRM 构建通过，测试分别为 204 项和 45 项。验证了项目启动入口、隔离 Electron 冒烟、版本校验和打包依赖导出。完整 DMG 构建及 Windows 启动待实机验证。
+
+### 2026-12-07 · Electron 热更新与生产 Worker 包化
+
+开发入口由构建后启动改为接入回环地址上的 Vite。根目录 `pnpm dev` 打开控制台，`pnpm dev --desktop` 使用原开发宿主打开完整桌宠。React 热更新保留当前组件状态，开发 CSP 限定在 Vite 服务。面板和 VRM 共享根目录工作区和锁文件，安装及 CI 统一从根目录执行。
+
+视觉摘要、记忆写入、意图 Worker 和依赖的视觉推理模块迁入 `infrastructure`。保留各自的隔离解释器及 JSONL 协议，统一从 Python 包启动；生产代码禁止引用 `scripts/`，旧 PoC 移至 `scripts/archive/`。[开发入口](../web/panel/scripts/dev.mjs) · [架构检查](../tests/test_architecture.py)
+
+Ruff、严格 mypy 和 Pyright 通过。pytest 886 项通过、45 项跳过、152 个子测试通过。面板和 VRM 构建通过，分别通过 206 项和 45 项测试。真实 Electron 热更新保留按钮状态，隔离桌面冒烟、本地 MLX 视觉摘要及记忆 Worker 启动、意图 Worker 握手、打包源码预置均通过。专用 M3 Pro 缓存验收在本机 g16g 架构复现了 HEAD 的同一断言失败，待对应硬件验证。

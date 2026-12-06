@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import re
 import sys
@@ -13,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from boxagent.infrastructure.memory import memory_write_worker as worker
 from boxagent.infrastructure.memory.jev_mem.core.session_consolidation import SessionTurn
 from boxagent.infrastructure.memory.jev_mem.extraction_payloads import (
     SESSION_SYSTEM,
@@ -26,8 +26,6 @@ from boxagent.infrastructure.memory.jev_mem.local_extractor import (
     LocalMlxMemoryExtractor,
     json_object_from_text,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -157,10 +155,7 @@ def test_one_crash_recovers_without_fallback(fake_worker: Path) -> None:
 def test_json_repair_helper(
     raw: str,
     expected: dict[str, object],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     assert worker.extract_json_object(raw) == expected
     assert json_object_from_text(raw) == expected
 
@@ -171,8 +166,6 @@ def test_json_repair_rejects_half_a_value() -> None:
 
 
 def test_script_windows_and_bounded_parse_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     monkeypatch.setattr(worker, "rss_mb", lambda: 20.0)
     received = []
 
@@ -263,8 +256,6 @@ def test_consolidation_uses_dialogue_language_for_both_extractors(
     DeepSeekSessionExtractor(client).extract_session([turn], scope="default", session_id="s")
     assert create.call_args.kwargs["messages"][0]["content"] == expected
 
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     monkeypatch.setattr(worker, "rss_mb", lambda: 20.0)
     generate = Mock(return_value='{"turn_entities":{}}')
     result = worker.handle(

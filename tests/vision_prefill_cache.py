@@ -16,7 +16,7 @@ from mlx_vlm.utils import load
 
 
 def check_image_features(model: Any) -> None:
-    from window_summary_worker import enable_vision_prefill
+    from boxagent.infrastructure.perception.window_summary_worker import enable_vision_prefill
 
     enable_vision_prefill(model)
     original_compile = mx.compile
@@ -64,7 +64,7 @@ def check_image_features(model: Any) -> None:
 
 
 def check_recurrent_snapshot() -> None:
-    import wuwa_mlx_prefill as prefill
+    from boxagent.infrastructure.perception import wuwa_mlx_prefill as prefill
 
     cut = prefill._IMAGE_PREFIX_TOKENS
     length = cut + 33
@@ -91,7 +91,7 @@ def check_recurrent_snapshot() -> None:
 
 
 def check_image_prefix(model: Any) -> None:
-    import wuwa_mlx_prefill as prefill
+    from boxagent.infrastructure.perception import wuwa_mlx_prefill as prefill
 
     prefill.enable_delta_prefill(model)
     language = model.language_model
@@ -187,8 +187,8 @@ def check_image_prefix(model: Any) -> None:
 
 
 def main(model_path: Path) -> None:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    import wuwa_mlx_prefill as prefill
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from boxagent.infrastructure.perception import wuwa_mlx_prefill as prefill
 
     model, _ = load(str(model_path))
     check_image_features(model)

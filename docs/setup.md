@@ -4,15 +4,16 @@ BoxAgent 的源码安装面向 Apple Silicon macOS。以下规范对应当前安
 
 ## 目录与依赖规则
 
-源码、共享资产、依赖锁和安装脚本提交到 Git；本机依赖、缓存、下载模型和用户数据全部放在被忽略的 `.runtime/`，凭据只放在 `.env.local`。
+源码、共享资产、依赖锁和安装脚本提交到 Git；桌面宿主的 Python 项目环境在被忽略的 `.venv/`，本机运行组件、缓存、下载模型和源码启动的默认用户数据在 `.runtime/`，凭据只放在 `.env.local`。
 
 | 路径 | 内容 | 管理规则 |
 | --- | --- | --- |
 | `.runtime/python/` | uv 管理的 Python 3.12.9 及本地命令链接 | 重建，不移动已有虚拟环境 |
-| `.runtime/uv-cache/` | uv 缓存及桌宠宿主的脚本环境 | 宿主环境由 `pet.py.lock` 管理，不另建 `.venv-pet` |
+| `.venv/` | 桌宠宿主与 Python 开发工具 | 用 `uv sync --locked` 同步 `pyproject.toml` 和 `uv.lock` |
+| `.runtime/uv-cache/` | uv 缓存 | 安装与启动共用，可重新下载 |
 | `.runtime/vision-venv/` | MLX 视觉环境 | 使用 `scripts/requirements/vision.lock.txt` 精确同步 |
 | `.runtime/jev-mem-venv/` | 独立记忆环境 | 使用 `scripts/requirements/jev-mem.lock.txt` 精确同步 |
-| `.runtime/cache/` | Hugging Face、XDG、pnpm 缓存 | 由统一入口设置路径，pnpm 同时有项目配置 |
+| `.runtime/cache/` | Hugging Face、XDG 缓存 | 由统一入口设置路径 |
 | `.runtime/models/` | 本地视觉模型 | 下载后逐文件校验仓库中的 SHA256 清单 |
 | `.runtime/aoq-sdk/1.3.0/` | AOQ Framework 与下载包 | 固定版本及压缩包 SHA256 |
 | `.runtime/codex-0.153.0/` | Codex 与同版本工具宿主 | 从官方发布获取，并检查签名 |
@@ -24,11 +25,11 @@ BoxAgent 的源码安装面向 Apple Silicon macOS。以下规范对应当前安
 
 安装与启动脚本共用 `scripts/runtime-env.sh`。路径优先级是进程环境、`.env.local`、仓库默认值；`.env.local` 只读取指定变量的字面值，不执行命令，也不展开 `$HOME` 或 `$(...)`。覆盖路径时填写绝对路径，示例见 `.env.local.example`。
 
-安装入口保留 Python 3.12.9 的基准版本；日常启动接受已安装的 Python 3.12.x，包括本机已验证的 3.12.12。`启动桌宠.command`（Finder 双击或终端执行）调用 `scripts/run-pet.sh`，从 uv 可发现的本地解释器中选择 3.12，优先使用仓库环境，并兼容本机已有的全局 uv Python；不自动下载解释器。未找到时明确提示先安装。需要指定解释器时使用 `UV_PYTHON=/绝对路径/python ./启动桌宠.command`；显式配置不兼容或不存在时直接报错，不静默换用其他版本。宿主依赖仍按 `pet.py.lock` 同步，`./启动桌宠.command --check-install` 为离线检查。
+安装入口保留 Python 3.12.9 的基准版本；日常启动接受已安装的 Python 3.12.x，包括本机已验证的 3.12.12。`启动桌宠.command`（Finder 双击或终端执行）调用 `scripts/run-pet.sh`，从 uv 可发现的本地解释器中选择 3.12，优先使用仓库环境，并兼容本机已有的全局 uv Python；不自动下载解释器。未找到时明确提示先安装。需要指定解释器时使用 `UV_PYTHON=/绝对路径/python ./启动桌宠.command`；显式配置不兼容或不存在时直接报错，不静默换用其他版本。宿主由 `uv run --locked boxagent` 启动，`./启动桌宠.command --check-install` 使用已同步的项目环境离线检查。
 
 保留已在使用的 `uv-cache`、记忆环境和运行组件路径，避免迁移破坏现有进程。虚拟环境的激活文件和命令入口含绝对路径；更换仓库位置后应重新安装，不能直接搬运环境。
 
-`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，为与安装版（`com.boxagent.desktop`）隔离权限，源码运行包使用独立 Bundle ID `com.boxagent.desktop.dev`（显示名 `BoxAgent Dev`）；独立控制台 `pnpm --dir web/panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份，默认自动检测本机钥匙串的 `BoxAgent Local Dev` 证书签名（也可通过 `BOXAGENT_SIGN_IDENTITY` 指定），找不到时回退 ad-hoc 签名，源运行时/图标/签名不变则不重复构建，依赖文件不被改写。固定本地证书建法见 [macOS 本地开发包稳定签名指南](macos-local-signing.md)。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
+`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，为与安装版（`com.boxagent.desktop`）隔离权限，源码运行包使用独立 Bundle ID `com.boxagent.desktop.dev`（显示名 `BoxAgent Dev`）；独立控制台 `pnpm --filter boxagent-panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份，默认自动检测本机钥匙串的 `BoxAgent Local Dev` 证书签名（也可通过 `BOXAGENT_SIGN_IDENTITY` 指定），找不到时回退 ad-hoc 签名，源运行时/图标/签名不变则不重复构建，依赖文件不被改写。固定本地证书建法见 [macOS 本地开发包稳定签名指南](macos-local-signing.md)。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
 
 ## 桌宠宿主与语音
 
@@ -38,7 +39,7 @@ BoxAgent 的源码安装面向 Apple Silicon macOS。以下规范对应当前安
 brew install uv node pnpm portaudio pkg-config git-lfs jq
 ```
 
-这是系统工具安装；后续 Python、项目依赖、模型和缓存由仓库内安装入口管理。本机验证使用 uv 0.9.13、pnpm 10.33.2；前端的 `packageManager` 固定为 pnpm 10.33.2。先按下文准备官方 Codex、工具宿主与 Computer Use 组件，再执行安装。
+这是系统工具安装；后续 Python、项目依赖、模型和缓存由仓库内安装入口管理。本机验证使用 uv 0.9.13、pnpm 10.33.2；根目录工作区的 `packageManager` 固定为 pnpm 10.33.2。先按下文准备官方 Codex、工具宿主与 Computer Use 组件，再执行安装。
 
 当前支持的完整产品配置要求先在项目根目录完成凭据、运行组件和 3D 资产的准备：
 
@@ -64,7 +65,7 @@ zsh scripts/set-key.zsh
 已在这台 Mac 的安装版里准备好模型和用户数据时，开发期间可以直接运行：
 
 ```sh
-sh scripts/run-local.sh
+make dev
 ```
 
 此入口从仓库读取源码和 `.env.local`，复用 `~/Library/Application Support/BoxAgent` 中的会话、微信状态和已下载模型；也可以通过 `BOXAGENT_DATA_DIR` 指定数据目录。不要同时运行安装版，以免抢占麦克风和 Engine。它不制作 DMG、不重新执行 onboarding；Python 改动由源码监听重启后端，前端改动在下次启动时自动构建。缓存的 Electron 宿主仍在 `.runtime/desktop/`，普通 Python、React 和界面脚本修改不改变其签名；不要把该目录当作旧安装包删除。
@@ -138,7 +139,7 @@ macOS 源码入口会准备 `.runtime/desktop/BoxAgent.app`，再通过 LaunchSe
 vision_python=.runtime/vision-venv/bin/python
 vision_model=.runtime/models/qwen3.5-0.8b-mlx
 vision_bundle=.runtime/vision-acceleration
-PYTHONPATH="$LLAMA_SOURCE/gguf-py" "$vision_python" scripts/build_wuwa_cpu_draft.py \
+PYTHONPATH="$PWD/src:$LLAMA_SOURCE/gguf-py" "$vision_python" scripts/build_wuwa_cpu_draft.py \
   "$vision_model" "$vision_bundle/text/cpu-draft" \
   --llama-source "$LLAMA_SOURCE" --llama-libs "$LLAMA_LIBS" --gguf-template "$QWEN_GGUF_TEMPLATE"
 ```
@@ -240,7 +241,7 @@ User Profile 只应用成功的模型提案；模型缺少配置、请求失败�
 
 启动桌宠后，从菜单栏星光图标或桌宠右键菜单打开「伙伴控制台…」，在长期记忆页查看图、列表和节点关系。React / Electron 页面通过本机 `engine.sock` 调用同一个 Worker 的脱敏、限量图快照，不直接读取 `graph.json`。删除使用精确节点 ID，并在控制台确认。旧 AppKit 记忆、Skill、角色管理窗口已移除。
 
-完整安装已包含控制台；单独准备依次执行 `pnpm --dir web/panel install --frozen-lockfile`、`pnpm --dir web/panel build`、`pnpm --dir web/panel start`。菜单和 `start` 直接载入构建产物，避免每次打开都检查/构建；修改前端源码后用 `pnpm --dir web/panel dev` 重建并打开。如设置 `BOXAGENT_DATA_DIR`，控制台与桌宠须使用同一目录。设置 → 界面偏好提供中英文及浅色 / 深色 / 跟随系统。架构与通道详见 [前后端连接](BoxAgent-架构重构方案.md#44-伙伴控制台与前后端连接)。
+完整安装已包含控制台；单独准备依次执行 `pnpm install --frozen-lockfile`、`pnpm --filter boxagent-panel build`、`pnpm --filter boxagent-panel start`。菜单和 `start` 直接载入构建产物。开发时在根目录用 `pnpm dev` 打开支持 Vite 热更新的控制台，或用 `pnpm dev --desktop` 启动完整桌宠。如设置 `BOXAGENT_DATA_DIR`，控制台与桌宠须使用同一目录。设置 → 界面偏好提供中英文及浅色 / 深色 / 跟随系统。架构与通道详见 [前后端连接](BoxAgent-架构重构方案.md#44-伙伴控制台与前后端连接)。
 
 持久化文件保留在本机，但启用真实后端时，Jev-Mem 会把决策所需的记忆文本和查询发送给所选决策服务（默认阿里云，也可选 TypeSafe.ai）；回忆命中的精简内容进入当前千问 Realtime 会话的 Query 参考包，显式深度召回也可通过 Function Calling 返回。不应将这一路径描述为纯本地处理。
 
@@ -259,6 +260,12 @@ uv run --python 3.12 python scripts/migrate_sessions_v1.py --data-dir .runtime/p
 这些二进制与登录信息不随仓库提交。仓库安装入口检查本机组件，官方账号登录与 Computer Use 安装仍需要单独完成；当前依赖已验证的组件组合。版本兼容性历史见 [Computer Use 预实验](python-codex-computer-use.md)。
 
 ## 开发检查
+
+`make check` 运行 Python 静态检查与测试、面板和 VRM 的构建及测试。首次准备前端时，在根目录一次安装控制台和 VRM 依赖：
+
+```sh
+pnpm install --frozen-lockfile
+```
 
 ```sh
 # 本地替身测试，不调用模型或操作应用。
