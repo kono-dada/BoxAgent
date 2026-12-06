@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterable
 from typing import Any, TypedDict
 
+from boxagent.application.memory_consolidation import MemoryConsolidationCoordinator
 from boxagent.application.memory_context import MemoryContextProvider
 from boxagent.application.memory_ingestion import MemoryIngestionCoordinator
 from boxagent.application.memory_migration import LegacyCanonicalMemoryImporter
@@ -61,8 +62,10 @@ class MemoryModule:
         migration: LegacyCanonicalMemoryImporter | None = None,
         trace: MemoryLog | None = None,
         reader: MemoryReader | None = None,
+        consolidation: MemoryConsolidationCoordinator | None = None,
     ) -> None:
         self._reader = reader
+        self._consolidation = consolidation
         self._service = service
         self._context = context
         self._ingestion = ingestion
@@ -109,6 +112,8 @@ class MemoryModule:
         await self._service.start()
         if self._migration is not None:
             await self._migration.start()
+        if self._consolidation is not None:
+            await self._consolidation.start()
         if self._ingestion is not None:
             await self._ingestion.start()
         if self._visual is not None:
@@ -120,6 +125,8 @@ class MemoryModule:
     ) -> None:
         if self._ingestion is None:
             return
+        if self._consolidation is not None:
+            self._consolidation.note_session_activity(session_id)
         await self._ingestion.user_message_committed(
             session_id=session_id,
             interaction_id=interaction_id,
@@ -141,10 +148,15 @@ class MemoryModule:
         self, content: object, *, source: str = "explicit", session_id: str = "",
         interaction_id: str = "", source_event_ids: Iterable[str] = (),
     ) -> BackendRecord:
-        return await self._service.remember(
+        if self._consolidation is not None:
+            self._consolidation.note_session_activity(session_id)
+        result = await self._service.remember(
             content, source=source, session_id=session_id, interaction_id=interaction_id,
             source_event_ids=source_event_ids,
         )
+        if self._consolidation is not None and result.get("admitted"):
+            await self._consolidation.notify_session_activity(session_id)
+        return result
 
     async def recall(
         self, query: object, *, top_k: int | None = None, mode: str = "deep"
@@ -308,7 +320,10 @@ class MemoryModule:
         return await self._service.list_memories()
 
     async def delete_node(self, memory_id: str) -> BackendRecord:
-        result = await self._service.delete_node(memory_id)
+        result = await self._service.delete_node(
+            memory_id, on_deleted=self._consolidation.notify_deleted_sources
+            if self._consolidation is not None else None,
+        )
         if self._visual is not None:
             ids = await self._visual.forget_sources(
                 [memory_id], evidence_ids=self._visual_source_ids(result)
@@ -317,7 +332,10 @@ class MemoryModule:
         return result
 
     async def forget(self, memory_ids: list[str]) -> BackendRecord:
-        result = await self._service.forget(memory_ids)
+        result = await self._service.forget(
+            memory_ids, on_deleted=self._consolidation.notify_deleted_sources
+            if self._consolidation is not None else None,
+        )
         if self._visual is not None:
             ids = await self._visual.forget_sources(
                 memory_ids, evidence_ids=self._visual_source_ids(result)
@@ -337,6 +355,10 @@ class MemoryModule:
         status = await self._service.health()
         if self._ingestion is not None:
             status["ingestion"] = await self._ingestion.health()
+        if self._consolidation is not None:
+            status["consolidation"] = self._consolidation.health()
+        else:
+            status["consolidation"] = {"enabled": False}
         if self._migration is not None:
             status["legacy_migration"] = await self._migration.health()
         return status
@@ -348,12 +370,16 @@ class MemoryModule:
             await self._migration.drain()
         if self._visual is not None:
             await self._visual.drain()
+        if self._consolidation is not None:
+            await self._consolidation.drain_active()
 
     async def close(self) -> None:
         if self._closed:
             return
         if self._ingestion is not None:
             await self._ingestion.close()
+        if self._consolidation is not None:
+            await self._consolidation.close()
         if self._visual is not None:
             await self._visual.close()
         if self._migration is not None:

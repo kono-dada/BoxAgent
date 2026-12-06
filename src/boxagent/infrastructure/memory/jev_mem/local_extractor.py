@@ -461,7 +461,11 @@ class DeepSeekSessionExtractor:
         splits_remaining: int = 2,
         extra_instruction: str = "",
     ) -> list[dict[str, object]]:
-        turns = [asdict(turn) for turn in window]
+        # Provenance IDs are needed for local commit validation only.
+        turns = [
+            {key: value for key, value in asdict(turn).items() if key != "source_event_ids"}
+            for turn in window
+        ]
         self.telemetry.calls += 1
         response = self.client.chat.completions.create(
             model=self.model,

@@ -7,15 +7,22 @@ import os
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from time import monotonic
+from typing import Any
 
 from boxagent.core.paths import SOURCE_ROOT
+from boxagent.domain.memory.consolidation import (
+    ConsolidationDeferred,
+    ConsolidationPlan,
+    ConsolidationSummary,
+    SessionTurn,
+)
 from boxagent.domain.memory.contracts import MemoryUnavailable
 
-if TYPE_CHECKING:
-    from .core.session_consolidation import ConsolidationPlan, ConsolidationSummary, SessionTurn
+from .core.session_consolidation import parse_session_turn
 
 STREAM_LIMIT = 16 * 1024 * 1024
+QUERY_COOLDOWN_SECONDS = 1.0
 
 
 class JevMemWorker:
@@ -25,7 +32,7 @@ class JevMemWorker:
                  workspace=None, decision_api_key="", decision_base_url="",
                  decision_model="",
                  startup_timeout=90, request_timeout=30, command=None, log_path=None,
-                 stream_limit: int = STREAM_LIMIT):
+                 stream_limit: int = STREAM_LIMIT, durable_remember: bool = False):
         workspace = Path(workspace or Path.cwd())
         self.python = Path(python or workspace / ".runtime/jev-mem-venv/bin/python").expanduser()
         self.cache_dir = Path(cache_dir or workspace / ".runtime/pet/memory/jev-mem").expanduser()
@@ -41,10 +48,13 @@ class JevMemWorker:
         self.decision_model = decision_model
         self.log_path = Path(log_path or workspace / ".runtime/pet/memory-worker.log")
         self.stream_limit = stream_limit
+        self.durable_remember = durable_remember
         self.process = None
         self.stderr = None
         self.sequence = 0
         self.lock = asyncio.Lock()
+        self._foreground_requests = 0
+        self._last_query_end = float("-inf")
 
     def _command(self):
         if self.command:
@@ -53,7 +63,8 @@ class JevMemWorker:
             raise MemoryUnavailable(f"Jev-Mem Python 不存在：{self.python}")
         return [str(self.python), "-m", "boxagent.infrastructure.memory.jev_mem.worker",
                 "--cache-dir", str(self.cache_dir),
-                "--backend", self.backend]
+                "--backend", self.backend,
+                *(["--durable-remember"] if self.durable_remember else [])]
 
     def _environment(self) -> dict[str, str]:
         names = ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "HF_HOME",
@@ -119,7 +130,29 @@ class JevMemWorker:
             self.stderr.close()
             self.stderr = None
 
-    async def _request(self, operation, **payload):
+    def consolidation_available(self) -> bool:
+        return (
+            self._foreground_requests == 0
+            and not self.lock.locked()
+            and monotonic() - self._last_query_end >= QUERY_COOLDOWN_SECONDS
+        )
+
+    async def _request(
+        self, operation: str, *, idle_only: bool = False, **payload: object
+    ) -> dict[str, Any]:
+        if idle_only:
+            if not self.consolidation_available():
+                raise ConsolidationDeferred()
+            return await self._exchange(operation, **payload)
+        self._foreground_requests += 1
+        try:
+            return await self._exchange(operation, **payload)
+        finally:
+            if operation == "query":
+                self._last_query_end = monotonic()
+            self._foreground_requests -= 1
+
+    async def _exchange(self, operation: str, **payload: object) -> dict[str, Any]:
         async with self.lock:
             started = await self._start_unlocked()
             self.sequence += 1
@@ -176,14 +209,26 @@ class JevMemWorker:
             raise ValueError("画面来源 ID 无效")
         return await self._request("forget_episode", evidence_id=evidence_id)
 
+    async def session_turns(self, scope: str, session_id: str) -> list[SessionTurn]:
+        result = await self._request(
+            "session_turns", scope=scope, session_id=session_id, idle_only=True
+        )
+        raw: object = result.get("turns")
+        if not isinstance(raw, list):
+            raise MemoryUnavailable("Invalid session snapshot")
+        return [parse_session_turn(row) for row in raw]
+
     async def consolidate_session(
-        self, plan: "ConsolidationPlan", turns: Sequence["SessionTurn"], *,
+        self, plan: ConsolidationPlan, turns: Sequence[SessionTurn], *,
         max_entity_links_per_node: int | None = None, reembed: bool = False,
-    ) -> "ConsolidationSummary":
-        options = (
+        idle_only: bool = False,
+    ) -> ConsolidationSummary:
+        options: dict[str, object] = (
             {"max_entity_links_per_node": max_entity_links_per_node}
             if max_entity_links_per_node is not None else {}
         )
+        if idle_only:
+            options.update(idle_only=True, strict_snapshot=True)
         result = await self._request(
             "consolidate_session", plan=asdict(plan), turns=[asdict(turn) for turn in turns],
             reembed=reembed, **options,

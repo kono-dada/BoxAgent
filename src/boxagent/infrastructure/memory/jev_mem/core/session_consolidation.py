@@ -6,7 +6,20 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol, TypedDict
+from typing import TYPE_CHECKING, TypedDict
+
+from boxagent.domain.memory.consolidation import (
+    ConsolidationPlan as ConsolidationPlan,
+)
+from boxagent.domain.memory.consolidation import (
+    ConsolidationSummary as ConsolidationSummary,
+)
+from boxagent.domain.memory.consolidation import (
+    SessionExtractor as SessionExtractor,
+)
+from boxagent.domain.memory.consolidation import (
+    SessionTurn as SessionTurn,
+)
 
 from .claim_store import (
     ClaimCardStore,
@@ -25,48 +38,10 @@ from .entity_extraction import (
     speaker_names_for_node,
     strip_turn_wrappers,
 )
-from .graph_db import EventNode, Link, LinkStatus, LinkType, NodeType
-from .memory_transaction import memory_transaction
 
 if TYPE_CHECKING:
     from ..api.system import JevMemSystem
-
-
-@dataclass(frozen=True)
-class SessionTurn:
-    source_id: str
-    session_id: str
-    speaker: str
-    timestamp: str
-    text: str
-    dia_id: str = ""
-
-
-@dataclass(frozen=True)
-class ConsolidationPlan:
-    scope: str
-    session_id: str
-    turn_entities: dict[str, list[str]]
-    claims: list[dict[str, object]]
-    cards: list[dict[str, object]]
-
-
-class SessionExtractor(Protocol):
-    def extract_session(
-        self,
-        turns: Sequence[SessionTurn],
-        *,
-        scope: str,
-        session_id: str,
-    ) -> ConsolidationPlan: ...
-
-
-class ConsolidationSummary(TypedDict):
-    turns_updated: int
-    links_created: int
-    claims_upserted: int
-    cards_upserted: int
-    revision: int
+    from .graph_db import EventNode, Link
 
 
 class _ClaimInput(TypedDict):
@@ -117,22 +92,46 @@ def parse_consolidation_request(
         claims=[json_object(row) for row in _array(raw.get("claims", []))],
         cards=[json_object(row) for row in _array(raw.get("cards", []))],
     )
-    turns = []
-    for item in _array(turns_payload):
-        row = json_object(item)
-        turns.append(
-            SessionTurn(
-                source_id=text_field(row, "source_id"),
-                session_id=text_field(row, "session_id", plan.session_id),
-                speaker=text_field(row, "speaker"),
-                timestamp=text_field(row, "timestamp"),
-                text=text_field(row, "text"),
-                dia_id=text_field(row, "dia_id"),
-            )
-        )
+    turns = [parse_session_turn(item, default_session=plan.session_id)
+             for item in _array(turns_payload)]
     if not plan.session_id or any(not (turn.source_id or turn.dia_id) for turn in turns):
         raise ValueError("Consolidation requires a session and source IDs")
     return plan, turns
+
+
+def parse_session_turn(payload: object, *, default_session: str = "") -> SessionTurn:
+    row = json_object(payload)
+    return SessionTurn(
+        source_id=text_field(row, "source_id"),
+        session_id=text_field(row, "session_id", default_session),
+        speaker=text_field(row, "speaker"),
+        timestamp=text_field(row, "timestamp"),
+        text=text_field(row, "text"),
+        dia_id=text_field(row, "dia_id"),
+        source_event_ids=string_list(row.get("source_event_ids")),
+    )
+
+
+def session_key_for_node(node: object) -> tuple[str, str] | None:
+    from .graph_db import EventNode, NodeType
+
+    if (
+        isinstance(node, EventNode)
+        and node.node_type == NodeType.EVENT
+        and node.attributes.get("source_episode_status") != "pending"
+        and node.attributes.get("source") != "visual_memory"
+        and (session_id := _session_id(node.attributes))
+    ):
+        return node_scope(node.attributes), session_id
+    return None
+
+
+def session_turn_for_node(node: object, scope: str, session_id: str) -> SessionTurn | None:
+    from .graph_db import EventNode
+
+    if isinstance(node, EventNode) and session_key_for_node(node) == (scope, session_id):
+        return _session_turn(node)
+    return None
 
 
 def node_scope(attributes: Mapping[str, object]) -> str:
@@ -154,17 +153,24 @@ def _session_turn(node: EventNode) -> SessionTurn:
         node.attributes.get("speaker") or node.attributes.get("role"),
         node.attributes.get("dia_id"),
     )
+    primary_id = node.attributes.get("source_event_id")
+    source_event_ids = set(string_list(node.attributes.get("source_event_ids")))
+    if isinstance(primary_id, str) and primary_id:
+        source_event_ids.add(primary_id)
     return SessionTurn(
         node.node_id,
         _session_id(node.attributes),
-        speaker if isinstance(speaker, str) else "",
+        speaker.strip() if isinstance(speaker, str) else "",
         node.timestamp.isoformat() if node.timestamp else "",
-        node.content_narrative,
-        dia_id if isinstance(dia_id, str) else "",
+        node.content_narrative.strip(),
+        dia_id.strip() if isinstance(dia_id, str) else "",
+        tuple(sorted(source_event_ids)),
     )
 
 
 def _scoped_events(system: JevMemSystem, scope: str) -> dict[str, EventNode]:
+    from .graph_db import EventNode, NodeType
+
     return {
         node.node_id: node
         for node in system.graph_db.nodes.values()
@@ -189,8 +195,18 @@ def live_session_turns(
     scope: str,
     session_id: str,
     requested: Sequence[SessionTurn],
+    *,
+    strict_snapshot: bool = False,
 ) -> list[SessionTurn]:
     """Resolve against stored events so delayed plans cannot use forgotten sources."""
+    if strict_snapshot:
+        # Product snapshots use stable raw node IDs, never alternate citation aliases.
+        return [
+            turn for turn in requested
+            if turn == session_turn_for_node(
+                system.graph_db.get_node(turn.source_id), scope, session_id
+            )
+        ]
     nodes = _scoped_events(system, scope)
     turns = [
         _session_turn(node) for node in nodes.values() if _session_id(node.attributes) == session_id
@@ -229,10 +245,12 @@ def _clean_entities(items: Iterable[str], speakers: set[str]) -> list[str]:
     return list(cleaned.values())
 
 
-def _validate(plan: ConsolidationPlan, turns: Sequence[SessionTurn]) -> _ValidatedPlan:
+def _validate(
+    plan: ConsolidationPlan, turns: Sequence[SessionTurn], *, require_all_sources: bool = False,
+) -> _ValidatedPlan:
     current = [turn for turn in turns if turn.session_id == plan.session_id and turn.source_id]
     by_id = {turn.source_id: turn for turn in current}
-    aliases = _aliases(current)
+    aliases = {key: key for key in by_id} if require_all_sources else _aliases(current)
     speakers = {
         turn.source_id: speaker_names_for_node({"speaker": turn.speaker}, turn.text)
         for turn in current
@@ -245,13 +263,11 @@ def _validate(plan: ConsolidationPlan, turns: Sequence[SessionTurn]) -> _Validat
             )
 
     def sources(row: dict[str, object]) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                aliases[source]
-                for source in string_list(row.get("source_ids"))
-                if source in aliases
-            )
-        )
+        citations = string_list(row.get("source_ids"))
+        if require_all_sources and any(source not in aliases for source in citations):
+            # Opaque extractor prose may still describe an invalidated source.
+            return ()
+        return tuple(dict.fromkeys(aliases[source] for source in citations if source in aliases))
 
     def latest_timestamp(evidence: tuple[str, ...]) -> str:
         latest: datetime | None = None
@@ -347,8 +363,10 @@ def _validate(plan: ConsolidationPlan, turns: Sequence[SessionTurn]) -> _Validat
 def validate_consolidation_plan(
     plan: ConsolidationPlan,
     turns: Sequence[SessionTurn],
+    *,
+    require_all_sources: bool = False,
 ) -> ConsolidationPlan:
-    data = _validate(plan, turns)
+    data = _validate(plan, turns, require_all_sources=require_all_sources)
     return ConsolidationPlan(
         plan.scope,
         plan.session_id,
@@ -372,6 +390,8 @@ def remove_indexed_node(index: dict[str, set[str]], node_id: str) -> None:
 
 
 def _active_entity(link: Link) -> bool:
+    from .graph_db import LinkStatus, LinkType
+
     return link.link_type == LinkType.ENTITY and link.metadata.get("status") in (
         LinkStatus.ACTIVE,
         "ACTIVE",
@@ -386,6 +406,8 @@ def _entity_links(
     cap: int,
 ) -> tuple[set[str], list[Link]]:
     """Compute a deterministic link diff, counting active edges at both endpoints."""
+    from .graph_db import Link, LinkStatus, LinkType
+
     if not updates:
         return set(), []
     affected = set(updates)
@@ -480,6 +502,8 @@ def apply_consolidation_plan(
     reembed: bool = False,
 ) -> ConsolidationSummary:
     """Apply a plan in a serialized worker, retaining legacy node identities."""
+    from .memory_transaction import memory_transaction
+
     if type(max_entity_links_per_node) is not int or max_entity_links_per_node < 0:
         raise ValueError("max_entity_links_per_node must be a non-negative integer")
     scope = compact(plan.scope) or "default"

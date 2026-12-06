@@ -3046,3 +3046,9 @@ Ruff 零诊断，strict mypy 检查 241 个文件零诊断。Pyright 默认 0 �
 百炼预览版将于 2026-12-14 停服。产品默认切到按输入 Token 计费的 `decision-model`，保留源码与冻结评测显式指定模型的能力。安装版迁移已保存的预览版配置，并将待验证状态保存到 Onboarding，重启后继续显示迁移提示。模型服务页展示计费说明。Qwen 与记忆决策使用 Engine 的有效工作空间和地域配置，决策校验每次只发送一条合成问题，对权限和计费、模型不可用、限流和连接故障分别提示。关系判定沿用每批 16 问的上限，会话整合与 Embedding 另行验收。[阿里云下线公告](https://www.aliyun.com/notice/118907) · [模型服务校验](../web/panel/startup/providers.cjs) · [迁移与校验回归](../web/panel/tests/startup.test.cjs)
 
 Ruff、strict mypy 通过。Pyright 默认零错误及 1 条既有 PyAudio 警告，指定项目解释器后零诊断。pytest 828 通过、33 跳过、164 个子测试通过。Jev SDK 补测 32 通过、14 个子测试通过。面板 174 通过，类型检查、构建及真实 Electron 双语 Onboarding 冒烟通过。供应商探测使用模拟响应，正式版真实 Workspace 权限和计费待实机验证。
+
+### 2026-12-06 · 产品后台会话整合
+
+默认在会话连续静默 30 秒、已有至少 2 条原话且写入队列清空后，由 DeepSeek 抽取事实与主题。原话先提交检查点。远端抽取在 Worker 锁外执行，快照和提交阶段主动让位于实时查询。流水账按作用域、会话、抽取模型、提示版本和有序来源哈希去重。提交时重验当前图中的来源，丢弃引用了失效原话的抽取结果。缺密钥或请求失败时保留原话链路，记录脱敏错误并等待下次活动。[调度与去重回归](../tests/test_session_consolidation_coordinator.py) · [删除竞态回归](../tests/test_memory_consolidation.py)
+
+Ruff 与 strict mypy 零诊断，mypy 检查 244 个文件。Pyright 加载项目依赖后零诊断。pytest 840 通过、33 跳过、164 个子测试通过。Jev SDK 补测 32 通过、14 个子测试通过。离线回归覆盖部分与全部来源删除、语音查询让路及重启去重。长历史下同时写盘和语音读取的 P95、真实 DeepSeek 费用仍待实机验证。

@@ -12,7 +12,7 @@ import sys
 import time
 import traceback
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from itertools import zip_longest
 from pathlib import Path
@@ -46,6 +46,8 @@ from .core.session_consolidation import (
     node_scope,
     parse_consolidation_request,
     remove_indexed_node,
+    session_key_for_node,
+    session_turn_for_node,
     validate_consolidation_plan,
 )
 from .core.temporal_parser import TemporalParser
@@ -396,10 +398,11 @@ class _SourceIndex:
 class Worker:
     claim_store: ClaimCardStore | None = None
     durable_remember: bool = False
+    _session_sources: dict[tuple[str, str], set[str]] | None = None
     _drilldown_index: _SourceIndex | None = None
     _drilldown_signature: tuple[object, ...] = ()
 
-    def __init__(self, cache_dir: Path, backend: str) -> None:
+    def __init__(self, cache_dir: Path, backend: str, *, durable_remember: bool = False) -> None:
         if backend not in {"auto", "jev", "mock"}:
             raise ValueError("backend must be auto, jev or mock")
         use_jev = backend != "mock"
@@ -437,6 +440,15 @@ class Worker:
                 jev_config=direct_config, jev_client=self.system.memory_builder.jev)
         self.cache_dir = cache_dir
         self.backend = "jev" if use_jev else "mock"
+        self.durable_remember = durable_remember
+        if self.durable_remember:
+            self._index_session_sources()
+
+    def _index_session_sources(self) -> None:
+        self._session_sources = {}
+        for node in self.system.graph_db.nodes.values():
+            if key := session_key_for_node(node):
+                self._session_sources.setdefault(key, set()).add(node.node_id)
 
     def _select_structured_records(
         self, question: str, *, store: ClaimCardStore, scope: str, anchor_ids: set[str],
@@ -631,6 +643,14 @@ class Worker:
                 else:
                     change.changed = True
         if deleted:
+            if self._session_sources is not None:
+                for node in nodes.values():
+                    if node is not None and (key := session_key_for_node(node)):
+                        source_ids = self._session_sources.get(key)
+                        if source_ids is not None:
+                            source_ids.discard(node.node_id)
+                            if not source_ids:
+                                del self._session_sources[key]
             self._drilldown_index = None
             self._drilldown_signature = ()
             builder.jev.audit.emit(
@@ -692,6 +712,11 @@ class Worker:
                 self.save_remember_checkpoint()
             created_ids = [node_id for node_id in self.system.graph_db.nodes
                            if node_id not in before]
+            if self._session_sources is not None:
+                # A delivery retry can reuse a node whose prior save failed.
+                for node_id in [*created_ids, *(node.node_id for node in reused)]:
+                    if key := session_key_for_node(self.system.graph_db.get_node(node_id)):
+                        self._session_sources.setdefault(key, set()).add(node_id)
             return {**result,
                     "admitted": int(result.get("admitted") or 0) + len(reused),
                     "deduplicated": len(reused),
@@ -722,13 +747,35 @@ class Worker:
                 self.system.save_memory()
             return {"created": [node_payload(node)],
                     "memory_count": len(self.system.graph_db.nodes)}
+        if operation == "session_turns":
+            scope, session_id = request.get("scope"), request.get("session_id")
+            if not isinstance(scope, str) or not isinstance(session_id, str) or not session_id:
+                raise ValueError("A consolidation scope and session are required")
+            if self._session_sources is None:
+                self._index_session_sources()
+            turns = [
+                turn for node_id in (self._session_sources or {}).get((scope, session_id), ())
+                if (turn := session_turn_for_node(
+                    self.system.graph_db.get_node(node_id), scope, session_id
+                )) is not None
+            ]
+            turns.sort(key=lambda turn: (turn.timestamp, turn.source_id))
+            return {"turns": [asdict(turn) for turn in turns]}
         if operation == "consolidate_session":
             config = self.system.memory_builder.jev_config
             if store is None or not config.use_claims_and_cards:
                 raise ValueError("Session consolidation requires use_claims_and_cards")
             plan, supplied = parse_consolidation_request(request.get("plan"), request.get("turns"))
-            turns = live_session_turns(self.system, plan.scope, plan.session_id, supplied)
-            validated = validate_consolidation_plan(plan, turns)
+            strict_snapshot = request.get("strict_snapshot") is True
+            turns = live_session_turns(
+                self.system, plan.scope, plan.session_id, supplied, strict_snapshot=strict_snapshot,
+            )
+            if not turns:
+                return {"turns_updated": 0, "links_created": 0, "claims_upserted": 0,
+                        "cards_upserted": 0, "revision": store.revision}
+            validated = validate_consolidation_plan(
+                plan, turns, require_all_sources=strict_snapshot,
+            )
             cap = request.get("max_entity_links_per_node", config.max_entity_links_per_node or 12)
             reembed = request.get("reembed", False)
             if not isinstance(reembed, bool):
@@ -738,7 +785,10 @@ class Worker:
                     self.system, store, validated,
                     max_entity_links_per_node=cap, reembed=reembed,
                 )
-                return dict(summary)
+            if summary["turns_updated"] or summary["links_created"]:
+                self._drilldown_index = None
+                self._drilldown_signature = ()
+            return dict(summary)
         if operation == "query":
             question = request.get("question")
             mode = request.get("mode", "deep")
@@ -1018,13 +1068,16 @@ class Worker:
         raise ValueError("unknown operation: " + str(operation))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--backend", choices=("auto", "jev", "mock"), default="auto")
+    parser.add_argument("--durable-remember", action="store_true")
     args = parser.parse_args()
     args.cache_dir.mkdir(parents=True, exist_ok=True)
-    worker = Worker(args.cache_dir.resolve(), args.backend)
+    worker = Worker(
+        args.cache_dir.resolve(), args.backend, durable_remember=args.durable_remember,
+    )
     for line in sys.stdin:
         request = None
         stop = False

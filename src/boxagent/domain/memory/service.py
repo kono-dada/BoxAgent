@@ -6,7 +6,7 @@ evidence; job files are delivery state, not a second memory database.
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from typing import NotRequired, TypedDict
 
@@ -252,9 +252,14 @@ class MemoryService:
             query=query, selected_id=selected_id,
             node_limit=node_limit, edge_limit=edge_limit)
 
-    async def delete_node(self, memory_id: object) -> BackendRecord:
+    async def delete_node(
+        self, memory_id: object, *,
+        on_deleted: Callable[[object], Awaitable[None]] | None = None,
+    ) -> BackendRecord:
         memory_id = require_text(memory_id, name="memory_id", limit=200)
         result = await self._require_backend().forget([memory_id])
+        if on_deleted is not None:
+            await on_deleted(result.get("deleted"))
         self.recalled_memory_ids.discard(memory_id)
         self.recalled_memory_content.pop(memory_id, None)
         if self.profile_projector is not None:
@@ -265,13 +270,18 @@ class MemoryService:
                 "deleted": deleted, "missing": result.get("missing", []),
                 "memory_count": result.get("memory_count")}
 
-    async def forget(self, memory_ids: object) -> BackendRecord:
+    async def forget(
+        self, memory_ids: object, *,
+        on_deleted: Callable[[object], Awaitable[None]] | None = None,
+    ) -> BackendRecord:
         memory_ids = require_memory_ids(memory_ids)
         unseen = [item for item in memory_ids
                   if item not in self.recalled_memory_ids]
         if unseen:
             raise ValueError("删除前必须先检索并使用 recall_memory 返回的精确 ID")
         result = await self._require_backend().forget(memory_ids)
+        if on_deleted is not None:
+            await on_deleted(result.get("deleted"))
         deleted = public_memory_items(result.get("deleted", []))
         self.recalled_memory_ids.difference_update(memory_ids)
         for memory_id in memory_ids:

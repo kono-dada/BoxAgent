@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from boxagent.application.memory_consolidation import MemoryConsolidationCoordinator
+from boxagent.domain.memory.contracts import BackendRecord
 from boxagent.infrastructure.memory.jev_mem.client import JevMemWorker
 from boxagent.infrastructure.memory.jev_mem.core import memory_transaction as journal
 from boxagent.infrastructure.memory.jev_mem.core.claim_store import ClaimCardStore
@@ -27,6 +31,8 @@ from boxagent.infrastructure.memory.jev_mem.core.session_consolidation import (
     validate_consolidation_plan,
 )
 from boxagent.infrastructure.memory.jev_mem.worker import Worker, _SourceIndex
+from boxagent.infrastructure.persistence.json_consolidation_state import JsonConsolidationStateStore
+from boxagent.infrastructure.persistence.json_memory_jobs import JsonMemoryJobStore
 
 
 def test_structured_search_requires_a_topic_when_the_query_names_one(tmp_path: Path) -> None:
@@ -855,3 +861,127 @@ def test_summary_nominates_a_source_independently_and_respects_liveness(
     after = worker.handle(request)
     assert not after["trace"]["expanded_source_dia_ids"]
     assert "Verbatim cited." not in after["evidence"]
+
+
+@pytest.mark.parametrize("delete_all", [False, True])
+def test_delayed_product_consolidation_cannot_revive_forgotten_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delete_all: bool,
+) -> None:
+    system = OfflineSystem(tmp_path)
+    for node in (_event("removed", "s1", "D1:1", []),
+                 _event("survivor", "s1", "D1:2", []),
+                 _event("peer", "s2", "D2:1", ["Neovim", "pottery"])):
+        system.graph_db.add_node(node)
+    worker = _worker(system, tmp_path)
+    entered, release = threading.Event(), threading.Event()
+
+    class Extractor:
+        def extract_session(
+            self, turns: Sequence[SessionTurn], *, scope: str, session_id: str,
+        ) -> ConsolidationPlan:
+            assert {turn.source_id for turn in turns} == {"removed", "survivor"}
+            entered.set()
+            assert release.wait(2)
+            return ConsolidationPlan(
+                scope, session_id, {"removed": ["pottery"], "survivor": ["Neovim"]}, [
+                    {"subject": "Ada", "predicate": "hobby", "value": "pottery",
+                     "source_ids": ["removed"]},
+                    {"subject": "Ada", "predicate": "preferred_editor", "value": "Neovim",
+                     "source_ids": ["survivor"]},
+                ], [
+                    {"topic": "pottery", "person": "Ada", "summary": "Makes pottery.",
+                     "source_ids": ["removed"]},
+                    {"topic": "mixed", "person": "Ada", "summary": "Makes pottery and uses Neovim.",
+                     "source_ids": ["removed", "survivor"]},
+                    {"topic": "editor", "person": "Ada", "summary": "Uses Neovim.",
+                     "source_ids": ["survivor"]},
+                ],
+            )
+
+    async def scenario() -> None:
+        client = JevMemWorker(command=["unused"], cache_dir=tmp_path)
+        commits: list[BackendRecord] = []
+
+        async def exchange(operation: str, **payload: object) -> BackendRecord:
+            async with client.lock:
+                result = worker.handle({"operation": operation, **payload})
+                if operation == "consolidate_session":
+                    commits.append(result)
+                return result
+
+        monkeypatch.setattr(client, "_exchange", exchange)
+        jobs = JsonMemoryJobStore(tmp_path)
+        await jobs.start()
+        coordinator = MemoryConsolidationCoordinator(
+            client, jobs, JsonConsolidationStateStore(tmp_path / "scheduler.json"),
+            extractor=Extractor(), extractor_model="deepseek-flash", prompt_version="v1",
+            idle_seconds=0.001, min_turns=2, log=Mock(),
+        )
+        await coordinator.start()
+        try:
+            await coordinator.notify_session_activity("s1")
+            assert await asyncio.to_thread(entered.wait, 1)
+            assert not client.lock.locked()
+            removed_ids = ["removed", "survivor"] if delete_all else ["removed"]
+            response = await asyncio.wait_for(client.forget(removed_ids), 1)
+            assert len(response["deleted"]) == len(removed_ids)
+            release.set()
+            await asyncio.wait_for(coordinator.drain_active(), 2)
+            assert len(commits) == 1
+            store = ClaimCardStore(worker.claim_store.path)
+            reappeared = sum(source_id in system.graph_db.nodes for source_id in removed_ids)
+            reappeared += sum(
+                bool(set(row.source_ids).intersection(removed_ids))
+                for row in [*store.claims.values(), *store.cards.values()]
+            )
+            reappeared += sum(
+                bool({link.source_node_id, link.target_node_id}.intersection(removed_ids))
+                for link in system.graph_db.links.values()
+            )
+            assert reappeared == 0
+            if delete_all:
+                assert commits[0] == dict.fromkeys(commits[0], 0)
+                assert not store.claims and not store.cards and not system.graph_db.links
+            else:
+                assert {row.value for row in store.claims.values()} == {"Neovim"}
+                assert {row.topic for row in store.cards.values()} == {"editor"}
+                assert {node.node_id for node, _ in system.graph_db.iter_neighbors("survivor")} == {
+                    "peer"
+                }
+            remaining = await client.session_turns("default", "s1")
+            assert [turn.source_id for turn in remaining] == ([] if delete_all else ["survivor"])
+        finally:
+            release.set()
+            await coordinator.close()
+
+    asyncio.run(scenario())
+
+
+def test_session_index_admits_a_reused_node_after_successful_delivery_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    system = OfflineSystem(tmp_path)
+    worker = _worker(system, tmp_path)
+    worker._index_session_sources()
+    event = _event("stored", "s1", "D1:1", [])
+    event.attributes["source_event_id"] = "raw-event"
+
+    def build(_observations: object) -> dict[str, int]:
+        system.graph_db.add_node(event)
+        return {"admitted": 1}
+
+    monkeypatch.setattr(system, "build_memory_from_conversation", build, raising=False)
+    monkeypatch.setattr(
+        worker, "save_remember_checkpoint",
+        Mock(side_effect=[OSError("disk temporarily busy"), None]),
+    )
+    remember = {"operation": "remember", "observations": [
+        {"content": event.content_narrative, "metadata": {"source_event_id": "raw-event"}},
+    ]}
+    snapshot = {"operation": "session_turns", "session_id": "s1", "scope": "default"}
+
+    with pytest.raises(OSError):
+        worker.handle(remember)
+    assert worker.handle(snapshot)["turns"] == []
+    assert worker.handle(remember)["deduplicated"] == 1
+    assert [row["source_id"] for row in worker.handle(snapshot)["turns"]] == ["stored"]

@@ -1,5 +1,6 @@
 """Read environment configuration only at the composition boundary."""
 
+import math
 import os
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -47,6 +48,9 @@ class Settings:
     perception_model: Path
     soul_file: Path
     engine_watch: bool
+    memory_session_consolidation_enabled: bool = True
+    memory_consolidation_idle_seconds: float = 30.0
+    memory_consolidation_min_turns: int = 2
     intent_reference_enabled: bool = True
     qwen_websocket_proxy: str = "auto"
     aoq_output_device: str = ""
@@ -124,6 +128,14 @@ def read_positive_int(name: str, default: int) -> int:
     value = int(raw) if raw is not None else default
     if value <= 0:
         raise ValueError(f"{name} 必须大于 0")
+    return value
+
+
+def read_positive_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    value = float(raw) if raw is not None else default
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} 必须为正有限数")
     return value
 
 
@@ -240,6 +252,12 @@ def load_settings(*, log_dir: str | Path | None = None) -> Settings:
         deepseek_model=os.environ.get("BOXAGENT_DEEPSEEK_MODEL", "deepseek-flash"),
         deepseek_base_url=os.environ.get("BOXAGENT_DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         deepseek_api_key=read_optional_secret("DEEPSEEK_API_KEY"),
+        memory_session_consolidation_enabled=read_bool(
+            "BOXAGENT_MEMORY_SESSION_CONSOLIDATION", True),
+        memory_consolidation_idle_seconds=read_positive_float(
+            "BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS", 30.0),
+        memory_consolidation_min_turns=read_positive_int(
+            "BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS", 2),
         web_search_enabled=read_bool("BOXAGENT_WEB_SEARCH_ENABLED", True),
         jev_mem_python=Path(
             read_renamed_setting(

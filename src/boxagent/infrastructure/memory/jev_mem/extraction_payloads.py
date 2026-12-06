@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -80,6 +81,9 @@ SESSION_SYSTEM_ZH = (
     '"source_ids":["id1"]}]}'
 )
 SESSION_SYSTEM = SESSION_SYSTEM_EN
+SESSION_PROMPT_VERSION = "1:" + hashlib.sha256(
+    (SESSION_SYSTEM_EN + "\0" + SESSION_SYSTEM_ZH).encode()
+).hexdigest()
 
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_LETTERS = re.compile(r"[A-Za-z]")
