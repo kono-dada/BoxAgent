@@ -429,9 +429,9 @@ test('menu controls start an explicit companion session and wake stays opt-in', 
   host.stateChanged({ voice: 'ready', lol_companion_enabled: true });
   assert(find('结束语音'));
   assert(find('退出 LoL 陪玩'));
-  find('常驻语音唤醒').click({ checked: true });
+  find('常驻语音唤醒（coco）').click({ checked: true });
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'voice-preferences.json'), 'utf8')).wakeEnabled, true);
-  find('常驻语音唤醒').click({ checked: false });
+  find('常驻语音唤醒（coco）').click({ checked: false });
   assert.equal(host.wakeWord.enabled, false);
 });
 

@@ -26,7 +26,7 @@ const {
 } = require("./layout.cjs");
 const { WindowGeometry } = require("./window-geometry.cjs");
 const { MusicMonitor } = require("./music-monitor.cjs");
-const { WakeWord, wakeReply } = require("./wake-word.cjs");
+const { WAKE_PHRASE, WakeWord, wakeReply } = require("./wake-word.cjs");
 const { readingTime, messageForEvent, shouldExpand } = require('./companion-presentation.cjs');
 
 function avatarWindowsOpen(pet) {
@@ -283,7 +283,6 @@ class DesktopHost {
     );
     icon.setTemplateImage(true);
     this.tray = new Tray(icon);
-    this.wakeWord?.setName(this.snapshot.name);
     this.syncWakeWord();
     this.tray.setToolTip(`BoxAgent · ${this.snapshot.name} · ⌃⌥空格切换语音`);
     this.updateMenu();
@@ -407,7 +406,7 @@ class DesktopHost {
         click: () => this.quickControl("set_companion_session", { game: "lol", enabled: !lol }) },
       ...(wuwaAvailable ? [{ label: wuwa ? "退出鸣潮陪玩" : "开启鸣潮陪玩", enabled: gameReady,
         click: () => this.quickControl("set_companion_session", { game: "wuwa", enabled: !wuwa }) }] : []),
-      ...(this.wakeWord ? [{ label: "常驻语音唤醒", type: "checkbox", checked: this.wakeWord.enabled,
+      ...(this.wakeWord ? [{ label: `常驻语音唤醒（${WAKE_PHRASE}）`, type: "checkbox", checked: this.wakeWord.enabled,
         click: item => this.setWakeEnabled(item.checked) }] : []),
       { type: "separator" },
       { label: "伙伴控制台…", click: () => this.showPanel() },
@@ -443,7 +442,7 @@ class DesktopHost {
         { id: "toggle-voice", label: voiceActive ? "结束语音" : "开启语音", enabled: Boolean(online) && voice !== "stopping", active: voiceActive },
         { id: "toggle-lol", label: lol ? "退出 LoL 陪玩" : "开启 LoL 陪玩", enabled: gameReady, active: Boolean(lol) },
         ...(wuwaAvailable ? [{ id: "toggle-wuwa", label: wuwa ? "退出鸣潮陪玩" : "开启鸣潮陪玩", enabled: gameReady, active: Boolean(wuwa) }] : []),
-        ...(this.wakeWord ? [{ id: "toggle-wake", label: "常驻语音唤醒", type: "checkbox", checked: Boolean(this.wakeWord.enabled), enabled: true }] : []),
+        ...(this.wakeWord ? [{ id: "toggle-wake", label: `常驻语音唤醒（${WAKE_PHRASE}）`, type: "checkbox", checked: Boolean(this.wakeWord.enabled), enabled: true }] : []),
         { type: "separator" },
         { id: "show-panel", label: "伙伴控制台…", enabled: true },
         { id: "show-controls", label: "设置与权限…", enabled: true },
@@ -1637,7 +1636,6 @@ class DesktopHost {
     }
     if (method === "desktop_save_persona") {
       this.snapshot.name = result.name;
-      this.wakeWord?.setName(result.name);
       this.tray?.setToolTip(`BoxAgent · ${result.name} · ⌃⌥空格切换麦克风`);
       this.sendDesktop();
     }

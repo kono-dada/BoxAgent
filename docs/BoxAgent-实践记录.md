@@ -3036,3 +3036,7 @@ passed
 在 `codex/memory-main-merge` 从 `origin/main` 的 `bb29a60` 集成生产记忆、语音输入、面板和配置文档，保留 #20 的视觉加速和 #21 的 LoL 知识与文化能力。生产测试采用本地模拟数据，面板的双跳轨迹改用合成夹具。关系并发、共享缓存契约、审核脱敏与检查点新增定向验证。评测工作区中的脚本和结果继续独立保存。[决策回归](../tests/test_jev_client.py) · [检查点回归](../tests/test_memory_consolidation.py) · [面板回归](../web/panel/tests/memory-activation.test.cjs)
 
 Ruff 零诊断，strict mypy 检查 241 个文件零诊断。Pyright 默认 0 错误，报告 1 条既有 PyAudio 源码提示。指定项目解释器后零诊断。pytest 827 通过、33 跳过、164 个子测试通过，Jev 专用环境补测 32 通过、14 个子测试通过。面板 159 项通过，类型检查及生产构建通过。构建提示 Three.js 压缩前分块为 542.99 kB。独立签名后的权限延续、真实蓝牙通话和发布包启动仍待实机检查。
+
+### 2026-12-06 · 常驻语音唤醒口令改为 coco
+
+将本机监听口令独立为 `coco`。角色名称仍用于显示和角色设定，常驻监听继续由已有开关控制。菜单和 Onboarding 权限说明显示实际口令。面板测试 160 项通过，TypeScript 检查及生产构建通过。通过 Swift 匹配逻辑验证大小写、完整词匹配及旧口令排除。真人麦克风识别待实测。[监听入口](../web/panel/desktop/wake-word.cjs) · [面板回归](../web/panel/tests/wake-word.test.cjs)

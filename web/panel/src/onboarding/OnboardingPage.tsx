@@ -187,7 +187,7 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
         <div className="setup-permissions">{(['microphone', 'speech', 'accessibility', 'screen'] as const).map(permission => {
           const value = state?.permissions[permission], granted = value === true || value === 'granted';
           const labels = { microphone: '麦克风', speech: '语音识别', accessibility: '辅助功能', screen: '屏幕录制' };
-          const descriptions = { microphone: '用于语音交流。', speech: '用于本机识别唤醒词。', accessibility: '用于读取和操作应用控件。', screen: '用于桌面截图和视觉理解。' };
+          const descriptions = { microphone: '用于语音交流。', speech: '用于本机识别唤醒词「coco」。', accessibility: '用于读取和操作应用控件。', screen: '用于桌面截图和视觉理解。' };
           const Icon = { microphone: Mic, speech: AudioLines, accessibility: Hand, screen: Eye }[permission];
           return <section className="setup-permission" key={permission}><Icon size={19} aria-hidden="true" /><div><h3>{t(labels[permission])}</h3><p>{t(descriptions[permission])}</p></div>
             <button className={granted ? 'is-granted' : ''} disabled={busy} onClick={() => void action('permission', { permission })}>{granted && <Check size={12} aria-hidden="true" />}{t(granted ? '已授权' : '前往授权')}</button></section>;

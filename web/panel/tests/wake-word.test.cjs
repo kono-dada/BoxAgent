@@ -9,9 +9,10 @@ const { PassThrough } = require('node:stream');
 const { WakeWord } = require('../desktop/wake-word.cjs');
 
 function fixture() {
-  const children = [], timers = [], diagnostics = [];
+  const children = [], timers = [], diagnostics = [], phraseArgs = [];
   const listener = new WakeWord({ onError() {}, onWake() {}, onDiagnostic: event => diagnostics.push(event),
-    spawnListener() {
+    spawnListener(_helper, args) {
+      phraseArgs.push(args);
       const child = new EventEmitter();
       child.stdout = new PassThrough(); child.stderr = new PassThrough();
       child.kill = () => { child.killed = true; };
@@ -20,9 +21,14 @@ function fixture() {
     schedule(callback, delay) { const timer = { callback, delay }; timers.push(timer); return timer; },
     cancel(timer) { if (timer) timer.cancelled = true; },
   });
-  listener.setName('书书'); listener.sync(true);
-  return { listener, children, timers, diagnostics };
+  listener.sync(true);
+  return { listener, children, timers, diagnostics, phraseArgs };
 }
+
+test('the wake helper starts with coco', () => {
+  const { phraseArgs } = fixture();
+  assert.deepEqual(phraseArgs, [['coco']]);
+});
 
 test('a wake helper failure retries once without permanently disabling wake', () => {
   const { listener, children, timers, diagnostics } = fixture();
@@ -75,7 +81,6 @@ test('WakeWord forwards input device selection diagnostics without triggering wa
       return child;
     },
   });
-  listener.setName('书书');
   listener.sync(true);
   children[0].pid = 202;
   children[0].emit('spawn');
