@@ -650,7 +650,7 @@ class VectorEncoder:
             for offset in range(0, len(texts), batch_size):
                 tokens = self._gemma_tokenizer(
                     [prompt + text for text in texts[offset:offset + batch_size]],
-                    padding=True, truncation=True, return_tensors="pt",
+                    padding=True, truncation=True, max_length=8192, return_tensors="pt",
                 )
                 inputs = tokens["input_ids"].to(self._gemma_device)
                 mask = tokens["attention_mask"].to(self._gemma_device)

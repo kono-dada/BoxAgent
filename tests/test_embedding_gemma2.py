@@ -163,7 +163,9 @@ def test_vector_encoder_gemma2_asymmetric_and_cache(
 
     def tokenizer(texts: list[str], **options: Any) -> dict[str, Any]:
         calls.append(texts)
-        assert options == {"padding": True, "truncation": True, "return_tensors": "pt"}
+        assert options == {
+            "padding": True, "truncation": True, "max_length": 8192, "return_tensors": "pt",
+        }
         return {"input_ids": torch.tensor([[1, 2, 0]] * len(texts)),
                 "attention_mask": torch.tensor([[1, 1, 0]] * len(texts))}
 
