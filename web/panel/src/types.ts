@@ -69,13 +69,59 @@ export interface MemoryEdge {
   type: string;
   subtype?: string;
 }
+export interface MemoryProfileField {
+  path: string;
+  value: unknown;
+  confidence?: number | null;
+  updated_at?: number | null;
+  source_memory_ids: string[];
+}
+export interface MemoryProfileSnapshot {
+  version: number;
+  fields: MemoryProfileField[];
+}
+export interface MemoryClaim {
+  claim_id: string;
+  scope: string;
+  subject: string;
+  predicate: string;
+  value: string;
+  qualifiers: string[];
+  polarity: 'positive' | 'negative';
+  status: 'active' | 'superseded' | 'retracted';
+  valid_from: string;
+  valid_until: string;
+  recorded_at: string;
+  supersedes: string | null;
+  superseded_by: string | null;
+  source_ids: string[];
+  resolved_source_ids: string[];
+}
+export interface MemoryTopicCard {
+  card_id: string;
+  scope: string;
+  session_id: string;
+  date: string;
+  topic: string;
+  person: string;
+  summary: string;
+  entities: string[];
+  source_ids: string[];
+  resolved_source_ids: string[];
+}
 export interface MemoryGraph {
   nodes: MemoryNode[];
   edges: MemoryEdge[];
+  profile?: MemoryProfileSnapshot;
+  claims?: MemoryClaim[];
+  cards?: MemoryTopicCard[];
   statistics?: {
     node_count: number;
     edge_count: number;
     matched_count?: number;
+    claim_count?: number;
+    active_claim_count?: number;
+    card_count?: number;
   };
 }
 export interface ActivationNode {

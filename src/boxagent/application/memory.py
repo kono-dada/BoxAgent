@@ -311,10 +311,17 @@ class MemoryModule:
         self, *, query: str = "", selected_id: str | None = None, node_limit: int = 100,
         edge_limit: int = 200, statuses: object = None,
     ) -> BackendRecord:
-        return await self._service.snapshot(
+        snapshot = await self._service.snapshot(
             query=query, selected_id=selected_id, node_limit=node_limit, edge_limit=edge_limit,
             statuses=statuses,
         )
+        snapshot.setdefault("claims", [])
+        snapshot.setdefault("cards", [])
+        snapshot["profile"] = (
+            await self._context.profile_snapshot() if self._context is not None
+            else {"version": 0, "fields": []}
+        )
+        return snapshot
 
     async def list_memories(self) -> list[BackendRecord]:
         return await self._service.list_memories()
@@ -452,10 +459,12 @@ class DisabledMemoryModule:
     async def snapshot(self, **_kwargs: object) -> BackendRecord:
         return {
             "nodes": [], "edges": [], "selected_id": None,
+            "claims": [], "cards": [], "profile": {"version": 0, "fields": []},
             "truncated": False,
             "statistics": {"node_count": 0, "edge_count": 0,
                            "matched_count": 0, "node_types": {},
-                           "link_types": {}},
+                           "link_types": {}, "claim_count": 0,
+                           "active_claim_count": 0, "card_count": 0},
         }
 
     async def list_memories(self) -> list[BackendRecord]:

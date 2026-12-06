@@ -103,7 +103,7 @@ class JsonProfileStore:
                         changed.append({"path": path, "value": merged})
                     dirty = True
                     continue
-                if "item_sources" in current:
+                if "item_sources" in current or existing_value != value:
                     current_sources = []
                 fields[path] = {
                     "value": value,
