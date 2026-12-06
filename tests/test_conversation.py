@@ -4,6 +4,7 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Unpack
 from unittest.mock import AsyncMock
 
 from boxagent.agent.harness.context import RuntimeContextProjector
@@ -19,87 +20,85 @@ from boxagent.domain.conversation import (
     ProductEvent,
     RuntimeBinding,
 )
-from boxagent.domain.interaction.service import InteractionService
+from boxagent.domain.interaction.service import (
+    InteractionService,
+    VoiceEventSink,
+    VoiceFactoryOptions,
+    VoiceTool,
+)
 from boxagent.infrastructure.persistence import JsonlSessionStore
 
 
 class JsonlSessionStoreTests(unittest.IsolatedAsyncioTestCase):
-    async def test_only_user_voice_farewell_closes_the_session(self) -> None:
-        class Voice:
-            def __init__(self) -> None:
-                self.ready = asyncio.Event()
-                self.closed = asyncio.Event()
-                self.farewell_started = asyncio.Event()
-                self.farewell_played = asyncio.Event()
+    async def test_voice_end_requires_a_current_tool_call_and_waits_for_playback(self) -> None:
+        voice = AsyncMock()
+        voice.ready = asyncio.Event()
+        voice.playback_pending = False
+        closed = asyncio.Event()
+        farewell_started = asyncio.Event()
+        farewell_played = asyncio.Event()
 
-            async def run(self) -> None:
-                self.ready.set()
-                await self.closed.wait()
+        async def run() -> None:
+            voice.ready.set()
+            await closed.wait()
 
-            async def stop(self) -> None:
-                self.closed.set()
+        async def say_farewell() -> None:
+            farewell_started.set()
+            await farewell_played.wait()
 
-            async def say_farewell(self) -> None:
-                self.farewell_started.set()
-                await self.farewell_played.wait()
-
-        published = []
+        voice.run.side_effect = run
+        voice.stop.side_effect = closed.set
+        voice.say_farewell.side_effect = say_farewell
+        published: list[dict[str, object]] = []
         events = StateEvents(published.append)
-        voices = []
+        application_tool = AsyncMock()
 
-        def voice_factory(*_args, **_kwargs) -> Voice:
-            voice = Voice()
-            voices.append(voice)
+        def factory(
+            _handle_tool: VoiceTool, _emit: VoiceEventSink, **_options: Unpack[VoiceFactoryOptions]
+        ) -> AsyncMock:
             return voice
 
-        service = InteractionService(events, voice_factory, None)
-        try:
-            for name, farewell in (
-                ("书书", "书书，没事了，谢谢！"), ("书书", "嗯，聊天结束了。"),
-                ("书书", "没事了，你先下去吧。"), ("书书", "下去吧。"),
-                ("地瓜", "地瓜，你下去吧。"), ("书书", "退下啦。"),
-                ("书书", "呃，没什么事了，你先下去吧。"), ("书书", "你走吧。"),
-                ("地瓜", "下去吧，地瓜。"), ("地瓜", "你下去，地瓜。"),
-                ("地瓜", "嗯，没什么事儿，你先去休息吧。"),
-                ("地瓜", "那没事，下去吧。"), ("地瓜", "那就先休息吧，地瓜。"),
-                ("地瓜", "行吧，没事了。"),
-            ):
-                with self.subTest(farewell=farewell):
-                    service.companion_name = lambda name=name: name
-                    await service.toggle()
-                    await service._conversation_event("assistant_final", {"transcript": farewell})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "会议结束了，帮我整理纪要。"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "这就结束了吗？"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "继续说下去吧。"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "你走吧，这句怎么翻译？"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "地瓜，你先去休息吧这句话是什么意思？"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "那没事，我还有个问题。"})
-                    await service._conversation_event(
-                        "user_final", {"transcript": "那没事。"})
-                    self.assertTrue(service.is_connected)
-                    self.assertIsNone(service.voice_end_task)
-                    await service._conversation_event("user_final", {"transcript": farewell})
-                    self.assertEqual(published[-1]["type"], "voice.farewell_requested")
-                    self.assertIsNone(service.voice_idle_task)
-                    assert service.voice_end_task is not None
-                    voice = voices[-1]
-                    await asyncio.wait_for(voice.farewell_started.wait(), 1)
-                    self.assertTrue(service.is_connected)
-                    self.assertFalse(voice.closed.is_set())
-                    voice.farewell_played.set()
-                    await asyncio.wait_for(service.voice_end_task, 1)
-                    self.assertFalse(service.is_connected)
-                    self.assertFalse(service.voice_requested)
-                    self.assertEqual(events.state.voice, "off")
-                    self.assertEqual(published[-1]["type"], "voice.farewell_closed")
-        finally:
-            await service.close()
+        with tempfile.TemporaryDirectory() as directory:
+            conversation = ConversationService(JsonlSessionStore(Path(directory)))
+            service = InteractionService(
+                events, factory, application_tool, conversation=conversation)
+            try:
+                await service.toggle()
+                await service._conversation_event("user_final", {"transcript": "关闭语音。"})
+                await service._conversation_event("response_created", {"response_id": "old"})
+                await service._conversation_event(
+                    "user_final", {"transcript": "先这样吧，咱们晚点聊。"})
+                await service._conversation_event("response_created", {"response_id": "current"})
+                self.assertIsNone(service.voice_end_task, "transcripts never close the microphone")
+                stale = await service._handle_tool(
+                    "end_voice_session", {}, {"response_id": "old"})
+                self.assertEqual(stale["status"], "unavailable")
+                await service._conversation_event("voice_end_requested", {"response_id": "old"})
+                self.assertIsNone(service.voice_end_task)
+                self.assertEqual(
+                    await service._handle_tool("end_voice_session", {}, {"response_id": "current"}),
+                    {"status": "accepted"},
+                )
+                self.assertIsNone(service.voice_end_task, "tool acknowledgement precedes shutdown")
+                await service._conversation_event("voice_end_requested", {"response_id": "current"})
+                end_task = service.voice_end_task
+                assert end_task is not None
+                await service._conversation_event("voice_end_requested", {"response_id": "current"})
+                self.assertIs(service.voice_end_task, end_task)
+                self.assertEqual(published[-1]["type"], "voice.farewell_requested")
+                self.assertIsNone(service.voice_idle_task)
+                await asyncio.wait_for(farewell_started.wait(), 1)
+                self.assertTrue(service.is_connected)
+                self.assertFalse(closed.is_set())
+                farewell_played.set()
+                await asyncio.wait_for(end_task, 1)
+                self.assertFalse(service.is_connected)
+                self.assertFalse(service.voice_requested)
+                self.assertEqual(events.state.voice, "off")
+                self.assertEqual(published[-1]["type"], "voice.farewell_closed")
+                application_tool.assert_not_awaited()
+            finally:
+                await service.close()
 
     async def test_silence_closes_voice_and_new_speech_resets_the_timer(self) -> None:
         voice = AsyncMock()
@@ -192,7 +191,7 @@ class JsonlSessionStoreTests(unittest.IsolatedAsyncioTestCase):
         service.events.emit("game.companion_mode_changed", game_companion_enabled=True)
         try:
             await service.toggle()
-            await service._conversation_event("user_final", {"transcript": "书书，你先下去吧"})
+            await service._conversation_event("voice_end_requested", {})
             self.assertTrue(service.game_speech_paused)
             assert service.voice_end_task is not None
             await asyncio.wait_for(service.voice_end_task, 1)

@@ -26,6 +26,54 @@ class Memory:
 
 
 class TurnPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_end_intent_uses_host_without_requesting_a_desktop_task(self) -> None:
+        voice = AsyncMock()
+        voice.ready = asyncio.Event()
+        voice.playback_pending = False
+        voice.finish_local_query = Mock()
+        closed = asyncio.Event()
+
+        async def run() -> None:
+            voice.ready.set()
+            await closed.wait()
+
+        voice.run.side_effect = run
+        voice.stop.side_effect = closed.set
+        intent = AsyncMock()
+        intent.estimate.side_effect = [
+            {"p_action": .98, "p_end_voice": .01},
+            {"p_action": .98, "p_end_voice": .97},
+        ]
+        preparer = TurnPreparer(Memory(), intent=intent)
+        desktop_tool = AsyncMock()
+        with tempfile.TemporaryDirectory() as directory:
+            conversation = ConversationService(JsonlSessionStore(Path(directory)))
+            service = InteractionService(
+                StateEvents(lambda _: None), lambda *_a, **_kw: voice, desktop_tool,
+                conversation=conversation, turn_preparer=preparer,
+            )
+            try:
+                await service.toggle()
+                await service._conversation_event(
+                    "user_final", {"transcript": "把微信里的语音通话关了"})
+                voice.respond_to_query.assert_awaited_once()
+                self.assertIsNone(service.voice_end_task)
+
+                await service._conversation_event(
+                    "user_final", {"transcript": "我们先聊到这里，晚点见"})
+                voice.respond_to_query.assert_awaited_once()
+                voice.finish_local_query.assert_called_once_with()
+                end_task = service.voice_end_task
+                assert end_task is not None
+                await asyncio.wait_for(end_task, 1)
+                voice.say_farewell.assert_awaited_once_with()
+                self.assertFalse(service.is_connected)
+                desktop_tool.assert_not_awaited()
+                intent.review_delegation.assert_not_awaited()
+            finally:
+                await service.close()
+                await preparer.close()
+
     async def test_waiting_wechat_answer_repairs_missed_call_without_switching_to_cu(self) -> None:
         """A short reply continues the verified WeChat thread, even after a false chat score."""
         with tempfile.TemporaryDirectory() as directory:

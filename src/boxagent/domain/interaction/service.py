@@ -44,38 +44,6 @@ def _is_idle_realtime_disconnect(message: object) -> bool:
         )))
 
 
-_VOICE_DISMISSAL_ACTION = r"(?:下去|退下|走(?:开)?|(?:去)?休息(?:一下|一会儿?|会儿)?)"
-# Conversational lead-ins can accompany a command, but do not end a call by themselves.
-_VOICE_END_UTTERANCE = re.compile(
-    r"(?:[嗯啊哦呃欸诶哎]|那(?:就)?|好(?:的|啦|了|吧)?|行(?:了|吧)?|可以了|谢谢(?:你|啦|了)?"
-    r"|没(?:什么|啥)?(?:别的)?事(?:儿)?"
-    r"|(?P<command>没事(?:儿)?了|没(?:什么|啥)(?:别的)?(?:事(?:儿)?|问题)了"
-    r"|没别的(?:事|问题)?了|没有(?:别的)?(?:事|问题)了"
-    r"|不用(?:了|帮忙了|继续了)|不需要了|先这样(?:吧|了)?|就这样(?:吧|了)?"
-    r"|(?:对话|聊天|语音)?结束(?:了|吧)|到这(?:里|儿)(?:了|吧)?"
-    r"|(?:关掉|关闭|退出|停止|结束)(?:这次|当前)?(?:语音(?:对话|会话)?|麦克风|通话)"
-    rf"|(?:你(?:就|可以)?(?:先)?|先){_VOICE_DISMISSAL_ACTION}(?:吧|了|啦|啊)?"
-    rf"|{_VOICE_DISMISSAL_ACTION}(?:吧|了|啦|啊)"
-    r"|下去|退下|拜拜|再见))+"
-)
-
-
-def _is_voice_end_request(transcript: str, companion_name: str) -> bool:
-    punctuation = r"[\s，。！、,.!~～]+"
-    text = re.sub(punctuation, "", transcript).casefold()
-    name = re.sub(punctuation, "", companion_name).casefold()
-    names = (name, "叔叔") if name == "书书" else (name,)
-    phrases = [text]
-    for vocative in names:
-        if vocative:
-            phrases.append(text.removeprefix(vocative).removesuffix(vocative))
-    for phrase in phrases:
-        match = _VOICE_END_UTTERANCE.fullmatch(phrase) if len(phrase) <= 48 else None
-        if match is not None and match["command"] is not None:
-            return True
-    return False
-
-
 def _lol_companion_command(command: str) -> bool | None:
     text = re.sub(r"[\s，,。！!]+", "", command).casefold()
     game = r"(?:lol|英雄联盟|撸啊撸)"
@@ -604,18 +572,13 @@ class InteractionService:
                 if settle is not None:
                     settle()
                 return
-            if self.voice is not None and self.connection_microphone and self.voice_requested:
-                if self.voice_end_task is not None:
-                    return
-                if _is_voice_end_request(transcript, self.companion_name()):
-                    self.game_speech_paused = True
-                    self._cancel_voice_idle_timer()
-                    self.events.emit("voice.farewell_requested")
-                    # Keep the provider's receive loop free to deliver the farewell audio.
-                    self.voice_end_task = asyncio.create_task(
-                        self._say_farewell_and_close(self.voice)
-                    )
-                    return
+        if kind == "voice_end_requested":
+            voice = self.voice
+            if voice is not None and self._can_end_voice(payload):
+                self._start_voice_farewell(voice)
+            return
+        if kind == "user_final" and self.voice_end_task is not None:
+            return
         if not self.conversation or not self.conversation.store:
             return
         if kind == "user_final":
@@ -669,6 +632,16 @@ class InteractionService:
                     }
                     self.context_observer.turn_prepared(context.session.session_id, **report)
                     self._store_decision(context, report)
+                    advice = self.decisions.get(context.interaction_id)
+                    if advice is not None and advice.ends_voice and self._can_end_voice({}):
+                        # Complete this local action before requesting a model reply that may
+                        # accidentally be interpreted as a desktop task commitment.
+                        settle = getattr(voice, "finish_local_query", None)
+                        if settle is not None:
+                            settle()
+                        self._start_voice_farewell(voice)
+                        self.events.emit("conversation.updated")
+                        return
                     reference = (
                         self.companion_mode_reference()
                         + self.task_reference(context)
@@ -730,6 +703,22 @@ class InteractionService:
                     context, status="succeeded", runtime="qwen_realtime")
                 self._close_interaction(context)
                 self.events.emit("conversation.updated")
+
+    def _can_end_voice(self, metadata: Mapping[str, object]) -> bool:
+        if not (self.is_connected and self.connection_microphone and self.voice_requested):
+            return False
+        if self.conversation is None or self.conversation.store is None:
+            return True
+        interaction = self._response_interaction(metadata)
+        return interaction is not None and interaction is self.interaction
+
+    def _start_voice_farewell(self, voice: Voice) -> None:
+        if self.voice_end_task is not None:
+            return
+        self.game_speech_paused = True
+        self._cancel_voice_idle_timer()
+        self.voice_end_task = asyncio.create_task(self._say_farewell_and_close(voice))
+        self.events.emit("voice.farewell_requested")
 
     async def _say_farewell_and_close(self, voice: Voice) -> None:
         try:
@@ -840,6 +829,10 @@ class InteractionService:
         self, name: str, arguments: object, metadata: Mapping[str, object] | None = None
     ) -> dict[str, object]:
         metadata = metadata or {}
+        if name == "end_voice_session":
+            if not self._can_end_voice(metadata):
+                return {"status": "unavailable", "message": "当前没有可结束的语音对话。"}
+            return {"status": "accepted"}
         interaction = self._response_interaction(metadata)
         if name == "run_task" and interaction is None:
             return {"status": "failed", "message": "此请求已被打断或结束，未启动任务"}

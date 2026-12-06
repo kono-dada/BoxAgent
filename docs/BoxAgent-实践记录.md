@@ -3109,6 +3109,18 @@ Ruff、mypy、使用项目解释器的 Pyright 通过。pytest 858 通过、38 �
 
 Ruff、mypy 和 Pyright 通过。pytest 879 项通过、45 项跳过、164 个子测试通过，Jev 环境补测 45 项和 24 个子测试通过。面板 203 项测试和构建通过。真实语音下的整理结果和麦克风回声仍需本机交互复测。
 
+### 2026-12-07 · 通过实时语音工具结束会话
+
+固定口令在称呼被转写成同音词时会漏判。实时语音模型现在通过对话判断用户是否明确想结束，并在当前回合调用 `end_voice_session`。宿主回执后只播一段告别，等本地音频播完再关闭麦克风和连接。删除了结束口令的正则和同音称呼表。启动语音仍由本地唤醒词处理。[语音工具](../src/boxagent/infrastructure/runtimes/qwen/realtime.py) · [关闭流程](../src/boxagent/domain/interaction/service.py)
+
+回归覆盖工具注册、非当前回合和主动通知无法关掉语音、工具回执与告别顺序、播放结束后断开。Ruff、mypy、Pyright 均无诊断。pytest 881 项通过、45 项跳过。当前 Dev Engine 已自动重新加载，健康检查就绪。本机用户已通过麦克风试用结束语音。[生命周期回归](../tests/test_conversation.py) · [实时工具回归](../tests/test_runtime.py)
+
+### 2026-12-07 · 副屏告别走内部语音关闭
+
+实机轨迹中，实时模型漏掉结束语音工具，任务补派发把「关闭语音」误交给 Codex，后续任务状态展开了聊天。在现有意图批次中增加本轮结束语音的语义判断，高置信时直接进入与 `end_voice_session` 相同的告别和断开流程。结束当前助手语音排除在桌面补派发之外。告别期间只更新人物字幕，收起的聊天小窗保持收起。[意图判断](../src/boxagent/infrastructure/memory/intent_worker.py) · [内部关闭](../src/boxagent/domain/interaction/service.py) · [小窗回归](../web/panel/tests/desktop-displays.test.cjs)
+
+Ruff、mypy、Pyright 通过。pytest 882 项通过、45 项跳过、152 个子测试通过，面板 204 项通过。现有决策服务完成 6 条合成语句判断和 2 条补派发复核。本机 Dev 用 `run-local.sh` 重启后 Engine 与唤醒监听就绪。物理副屏下的真人语音仍待复测。
+
 ### 2026-12-07 · 统一桌宠依赖、版本和开发检查
 
 桌宠启动和 macOS 打包原先各自依赖脚本锁文件，项目检查使用另一份锁。源码安装、启动和打包现共用 `uv.lock`。保留旧 Dev 的 PyObjC 版本和已用的 SOCKS 支持。产品版本以 `pyproject.toml` 为准，当前沿用 0.1.2，Electron 固定为原锁中的 38.8.6。根目录提供 `make dev` 和 `make check`，CI 在 main 推送和 PR 上检查面板及 VRM。[开发入口](../Makefile) · [启动回归](../tests/test_installation.py)

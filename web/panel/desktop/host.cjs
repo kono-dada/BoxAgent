@@ -91,6 +91,7 @@ class DesktopHost {
     this.windows = new Map();
     this.geometry = new WindowGeometry();
     this.bubbleOpen = false;
+    this.voiceFarewellPending = false;
     this.bubbleHeight = 300;
     this.chatReadingText = '';
     this.drag = null;
@@ -1172,14 +1173,18 @@ class DesktopHost {
     this.captionTimer = setTimeout(() => this.clearCaption(), delay);
     this.captionTimer.unref?.();
   }
-  presentMessage(message, { stream = false } = {}) {
+  presentMessage(message, { stream = false, captionOnly = false } = {}) {
     if (!message?.text?.trim()) return;
     this.chatReadingText = message.text;
     if (this.bubbleOpen) {
       this.scheduleChatClose(true);
       return;
     }
-    if (!avatarWindowsOpen(this.current) || (!stream && shouldExpand(message, Boolean(this.companionGame())))) {
+    if (!avatarWindowsOpen(this.current)) {
+      if (!captionOnly) this.showBubble();
+      return;
+    }
+    if (!captionOnly && !stream && shouldExpand(message, Boolean(this.companionGame()))) {
       this.showBubble();
       return;
     }
@@ -1481,6 +1486,8 @@ class DesktopHost {
     const previous = this.state;
     this.state = { ...previous, ...state };
     const type = event?.type;
+    if (type === 'voice.farewell_requested') this.voiceFarewellPending = true;
+    else if (type === 'engine.ready' || this.state.voice === 'off') this.voiceFarewellPending = false;
     this.syncGameTracking();
     if (!this.tasks && this.hasTaskStatus() && !this.bubbleOpen && !avatarWindowsOpen(this.current)) this.showTasks(false);
     else this.syncTasksVisibility();
@@ -1510,8 +1517,13 @@ class DesktopHost {
       this.updateMenu();
     const message = messageForEvent(type, this.state);
     if (type === 'notification.pending') this.lastPresentedNotification = this.state.notification_id;
-    this.presentMessage(message, { stream: type === 'voice.assistant_text' });
-    if (["task.succeeded", "task.failed", "task.blocked", "voice.error"].includes(type)) this.showBubble();
+    const voiceTranscript = type === 'voice.assistant_text' || type === 'voice.assistant_text_done';
+    this.presentMessage(message, {
+      stream: type === 'voice.assistant_text',
+      captionOnly: this.voiceFarewellPending && voiceTranscript,
+    });
+    if (["task.succeeded", "task.failed", "task.blocked"].includes(type) ||
+        (type === 'voice.error' && !this.voiceFarewellPending)) this.showBubble();
     if (type === "notification.system_requested")
       this.notify(state.notification_id, state.notification_text);
   }

@@ -173,6 +173,35 @@ test('voice closes independently of the chat reading timer and the background ta
   }
 });
 
+test('a voice farewell uses the stage caption without opening hidden chat', async t => {
+  const { host } = await fixture(t);
+  host.setDisplayProfile('hardware');
+  host.setPetDisplay('2');
+  host.hideBubble();
+  host.stateChanged({ voice: 'ready' }, { type: 'voice.farewell_requested' });
+  host.stateChanged({ assistant_text: '下次再见。' }, { type: 'voice.assistant_text' });
+  assert.equal(host.caption?.text, '下次再见。');
+  host.stateChanged({ assistant_text: '好'.repeat(120) }, { type: 'voice.assistant_text_done' });
+  host.stateChanged({ error: '语音服务超时' }, { type: 'voice.error' });
+  assert.equal(host.bubbleOpen, false);
+  assert.equal(host.bubble.isVisible(), false);
+
+  // Even without a loaded avatar, the farewell must not open the chat.
+  const avatar = host.current;
+  host.current = null;
+  try {
+    host.stateChanged({ assistant_text: '再见。' }, { type: 'voice.assistant_text' });
+    assert.equal(host.bubble.isVisible(), false);
+  } finally {
+    host.current = avatar;
+  }
+
+  host.stateChanged({ voice: 'off' }, { type: 'voice.farewell_closed' });
+  assert.equal(host.bubble.isVisible(), false);
+  host.stateChanged({ assistant_text: '好'.repeat(120) }, { type: 'voice.assistant_text_done' });
+  assert.equal(host.bubble.isVisible(), true, 'ordinary long replies still open the chat');
+});
+
 test('chat waits for speech, composition, history and approval on both display profiles', async t => {
   const { host } = await fixture(t);
   assert.equal(host.chatCloseTimer._idleTimeout, 20000);

@@ -542,6 +542,62 @@ class FakeSocket:
 
 
 class VoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_end_voice_tool_is_only_advertised_with_microphone(self) -> None:
+        for microphone in (False, True):
+            with self.subTest(microphone=microphone):
+                voice = QwenRealtimeSession(
+                    AsyncMock(), lambda *_a, **_kw: None, microphone=microphone)
+                socket = FakeSocket()
+                voice.ws = socket
+                await voice.send_session_update({})
+                tools = json.loads(socket.sent[0])["session"]["tools"]
+                self.assertEqual(
+                    any(item["function"]["name"] == "end_voice_session" for item in tools),
+                    microphone,
+                )
+
+    async def test_end_voice_acknowledges_current_user_call_without_extra_reply(self) -> None:
+        handler = AsyncMock(return_value={"status": "accepted"})
+        socket = FakeSocket()
+        end_requests: list[dict[str, object]] = []
+
+        async def on_event(kind: str, payload: dict[str, object]) -> None:
+            if kind == "voice_end_requested":
+                self.assertEqual(
+                    json.loads(socket.sent[-1])["item"]["type"], "function_call_output")
+                end_requests.append(payload)
+
+        voice = QwenRealtimeSession(
+            handler, lambda *_a, **_kw: None, microphone=True,
+            host_turn_control=True, conversation_event=on_event,
+        )
+        voice.ws = socket
+        voice.response_origins.append({"kind": "notification", "notification_id": "notice"})
+        await voice.receive({"type": "response.created", "response": {"id": "notification"}})
+        event = {
+            "type": "response.function_call_arguments.done",
+            "call_id": "stop",
+            "name": "end_voice_session",
+            "arguments": "{}",
+        }
+        await voice.receive({**event, "response_id": "notification"})
+        handler.assert_not_awaited()
+
+        voice.current_query_id = "query"
+        voice.response_origins.append({"kind": "user", "query_id": "query"})
+        await voice.receive({"type": "response.created", "response": {"id": "user"}})
+        await voice.receive({**event, "response_id": "user"})
+        await asyncio.gather(*voice.deliveries)
+        handler.assert_awaited_once_with(
+            "end_voice_session", "{}", {"response_id": "user", "call_id": "stop"},
+        )
+        self.assertEqual(
+            [json.loads(message)["item"]["type"] for message in socket.sent],
+            ["function_call_output"],
+        )
+        self.assertEqual(end_requests, [{"response_id": "user"}])
+        self.assertTrue(voice.results.empty(), "no ordinary tool-result response is queued")
+
     async def test_farewell_waits_for_provider_and_local_playback(self) -> None:
         voice = QwenRealtimeSession(lambda *_args: None, lambda *_args, **_kw: None)
         socket = FakeSocket()

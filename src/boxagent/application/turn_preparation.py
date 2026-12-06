@@ -203,6 +203,8 @@ class TurnPreparer:
         if advice is not None:
             p = advice.p_action
             statuses["jev"] = {"status": "ready", "p_action": p}
+            if advice.p_end_voice is not None:
+                statuses["jev"]["p_end_voice"] = advice.p_end_voice
             reference["intent"] = {"p_action": round(p, 4),
                                    "note": "仅供参考，由你判断是否调用 run_task"}
             for field in ("p_status", "p_conversation"):
