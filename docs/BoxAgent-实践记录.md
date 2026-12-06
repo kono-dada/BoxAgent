@@ -3115,6 +3115,16 @@ Ruff、mypy 和 Pyright 通过。pytest 879 项通过、45 项跳过、164 个�
 
 回归覆盖工具注册、非当前回合和主动通知无法关掉语音、工具回执与告别顺序、播放结束后断开。Ruff、mypy、Pyright 均无诊断。pytest 881 项通过、45 项跳过。当前 Dev Engine 已自动重新加载，健康检查就绪。本机用户已通过麦克风试用结束语音。[生命周期回归](../tests/test_conversation.py) · [实时工具回归](../tests/test_runtime.py)
 
+### 2026-12-07 · 复核 macOS 全屏内的桌宠小窗
+
+全屏冒烟曾在小窗展开过渡期间读取 WindowServer，报错即使小窗随后出现在当前空间。回归改为等待原生窗口实际可见，并用窗口 ID 核对角色、小窗与普通控制台的位置。用例先打开普通控制台，再进入另一个进程的原生全屏，通过角色的鼠标事件打开小窗并输入文字。原生全屏冒烟和面板 203 项测试通过。Codex 全屏里的实体鼠标点击触发切回桌面的原因仍待现场复现。[全屏回归](../web/panel/tests/desktop-fullscreen-smoke.cjs)
+
+### 2026-12-07 · 全屏内人物窗口接收首击
+
+本机用户点击 Coco 人物时，macOS 先把 BoxAgent 切成前台，聊天小窗随后才出现。人物命中窗口现与其他悬浮面板一样接收后台首击，并继续禁用键盘焦点。修改限定在人物窗口的创建选项。[人物窗口](../web/panel/desktop/host.cjs)
+
+面板 203 项测试、类型检查、构建及原生全屏冒烟通过。现有 Dev 宿主已用 `run-local.sh` 重启，Engine 就绪。自动冒烟通过渲染器送入鼠标事件，真实 Codex 全屏下的首击留在当前空间仍待复测。[全屏回归](../web/panel/tests/desktop-fullscreen-smoke.cjs)
+
 ### 2026-12-07 · 副屏告别走内部语音关闭
 
 实机轨迹中，实时模型漏掉结束语音工具，任务补派发把「关闭语音」误交给 Codex，后续任务状态展开了聊天。在现有意图批次中增加本轮结束语音的语义判断，高置信时直接进入与 `end_voice_session` 相同的告别和断开流程。结束当前助手语音排除在桌面补派发之外。告别期间只更新人物字幕，收起的聊天小窗保持收起。[意图判断](../src/boxagent/infrastructure/memory/intent_worker.py) · [内部关闭](../src/boxagent/domain/interaction/service.py) · [小窗回归](../web/panel/tests/desktop-displays.test.cjs)

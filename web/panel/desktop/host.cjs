@@ -773,7 +773,10 @@ class DesktopHost {
       "stage",
     );
     stage.setIgnoreMouseEvents(true, { forward: true });
-    const window = this.createWindow({ ...origin, ...viewport, focusable: false }, "pet");
+    // The pet should receive the first click while another app is active.
+    const window = this.createWindow(
+      { ...origin, ...viewport, focusable: false, acceptFirstMouse: true }, "pet",
+    );
     // Never intercept clicks until the renderer supplies measured character bounds.
     window.setIgnoreMouseEvents(true, { forward: true });
     const candidate = {
