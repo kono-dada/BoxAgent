@@ -49,8 +49,8 @@ class Settings:
     soul_file: Path
     engine_watch: bool
     memory_session_consolidation_enabled: bool = True
-    memory_consolidation_idle_seconds: float = 30.0
-    memory_consolidation_min_turns: int = 2
+    memory_consolidation_idle_seconds: float = 60.0
+    memory_consolidation_min_turns: int = 6
     intent_reference_enabled: bool = True
     qwen_websocket_proxy: str = "auto"
     aoq_output_device: str = ""
@@ -255,9 +255,9 @@ def load_settings(*, log_dir: str | Path | None = None) -> Settings:
         memory_session_consolidation_enabled=read_bool(
             "BOXAGENT_MEMORY_SESSION_CONSOLIDATION", True),
         memory_consolidation_idle_seconds=read_positive_float(
-            "BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS", 30.0),
+            "BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS", 60.0),
         memory_consolidation_min_turns=read_positive_int(
-            "BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS", 2),
+            "BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS", 6),
         web_search_enabled=read_bool("BOXAGENT_WEB_SEARCH_ENABLED", True),
         jev_mem_python=Path(
             read_renamed_setting(

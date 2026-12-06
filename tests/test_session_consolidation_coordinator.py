@@ -119,8 +119,8 @@ def test_defaults_and_product_opt_out(monkeypatch: pytest.MonkeyPatch, tmp_path:
         monkeypatch.delenv(name, raising=False)
     settings = replace(load_settings(), data_dir=tmp_path)
     assert settings.memory_session_consolidation_enabled is True
-    assert settings.memory_consolidation_idle_seconds == 30.0
-    assert settings.memory_consolidation_min_turns == 2
+    assert settings.memory_consolidation_idle_seconds == 60.0
+    assert settings.memory_consolidation_min_turns == 6
     assert JevMemConfig().use_claims_and_cards is False
     assert JevMemConfig.load(JEV_PROFILE).use_claims_and_cards is True
 

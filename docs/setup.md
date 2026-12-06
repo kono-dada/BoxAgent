@@ -236,7 +236,7 @@ Final User Message 直接交给 Jev-Mem，不再调用 Codex 候选提取器，�
 
 User Profile 只应用成功的模型提案；模型缺少配置、请求失败或响应格式错误时不使用正则生成替代画像，已有投影保持不变。自动 job 重试时会复用已写入的同源记忆补做画像，避免重复插入节点；job 完成前也包含画像处理。历史已完成的任务不会自动重做，也不会删除已有节点。
 
-后台会话整合默认开启。会话静默满 30 秒、至少保存了 2 条原话且无待写入任务时，BoxAgent 会用已配置的 DeepSeek 模型从已保存的文字中提取事实与主题，相关请求按 DeepSeek 用量计费。缺少 DeepSeek Key 或抽取失败时，仍可写入和召回原话。用 `BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS` 和 `BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS` 调整门槛。设置 `BOXAGENT_MEMORY_SESSION_CONSOLIDATION=0` 可关闭后台写入，已有事实和主题仍可用于深度召回。设置 `BOXAGENT_JEV_USE_CLAIMS_CARDS=0` 可同时关闭后台抽取和结构化召回。
+后台会话整合默认开启。会话静默满 60 秒、至少保存了 6 条原话且无待写入任务时，BoxAgent 会用已配置的 DeepSeek 模型从已保存的文字中提取事实与主题，相关请求按 DeepSeek 用量计费。缺少 DeepSeek Key 或抽取失败时，仍可写入和召回原话。用 `BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS` 和 `BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS` 调整门槛。设置 `BOXAGENT_MEMORY_SESSION_CONSOLIDATION=0` 可关闭后台写入，已有事实和主题仍可用于深度召回。设置 `BOXAGENT_JEV_USE_CLAIMS_CARDS=0` 可同时关闭后台抽取和结构化召回。
 
 启动桌宠后，从菜单栏星光图标或桌宠右键菜单打开「伙伴控制台…」，在长期记忆页查看图、列表和节点关系。React / Electron 页面通过本机 `engine.sock` 调用同一个 Worker 的脱敏、限量图快照，不直接读取 `graph.json`。删除使用精确节点 ID，并在控制台确认。旧 AppKit 记忆、Skill、角色管理窗口已移除。
 
