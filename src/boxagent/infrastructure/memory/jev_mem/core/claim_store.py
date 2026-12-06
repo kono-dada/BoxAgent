@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -107,7 +107,7 @@ def string_list(value: object) -> tuple[str, ...]:
     )
 
 
-def text_field(row: dict[str, object], key: str, default: str = "") -> str:
+def text_field(row: Mapping[str, object], key: str, default: str = "") -> str:
     value = row.get(key, default)
     if not isinstance(value, str):
         raise ValueError(f"Expected a string for {key}")
@@ -465,6 +465,45 @@ class ClaimCardStore:
         cards = {**self.cards, card_id: card}
         self._update(self.claims, cards)
         return card
+
+    def replace_session_topic_cards(
+        self, *, scope: str, session_id: str, cards: Sequence[Mapping[str, object]],
+        recorded_at: str = "",
+    ) -> list[TopicCardRecord]:
+        scope, session_id = compact(scope) or "default", compact(session_id)
+        if not session_id:
+            raise ValueError("A card needs a session")
+        fallback = recorded_at.strip() or datetime.now(UTC).isoformat()
+        incoming: dict[str, TopicCardRecord] = {}
+        for row in cards:
+            topic, person, summary = (
+                compact(text_field(row, field)) for field in ("topic", "person", "summary")
+            )
+            sources = string_list(row.get("source_ids"))
+            if not topic or not person or not summary or not sources:
+                raise ValueError("A card needs a topic, person, summary and source evidence")
+            card_id = stable_id(scope, session_id, person.lower(), topic.lower())
+            prior = self.cards.get(card_id)
+            previous = incoming.get(card_id)
+            entities: dict[str, str] = {}
+            for item in (
+                *(previous.entities if previous else ()), *string_list(row.get("entities")),
+            ):
+                cleaned = compact(item)
+                entities.setdefault(cleaned.casefold(), cleaned)
+            incoming[card_id] = TopicCardRecord(
+                card_id, scope, session_id, text_field(row, "date"), topic, person, summary,
+                tuple(entities.values()),
+                tuple(dict.fromkeys((*(previous.source_ids if previous else ()), *sources))),
+                prior.recorded_at if prior else fallback,
+            )
+        next_cards = {
+            key: card for key, card in self.cards.items()
+            if (card.scope, card.session_id) != (scope, session_id)
+        }
+        next_cards.update(incoming)
+        self._update(self.claims, next_cards)
+        return list(incoming.values())
 
     def readable_records(
         self, scope: str, *, include_historical: bool,

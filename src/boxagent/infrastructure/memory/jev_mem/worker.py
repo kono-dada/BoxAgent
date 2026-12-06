@@ -921,12 +921,10 @@ class Worker:
             preserve_layout = bool(context.metadata.get("temporal_evidence_policy"))
             base = None
             turns = []
-            structured_scope = (
-                _resolve_scope(scope, published=published, graph=graph) if mode == "deep" else ""
-            )
+            structured_scope = _resolve_scope(scope, published=published, graph=graph)
             scoped_turns: set[str] = set()
             started = time.perf_counter()
-            if mode == "deep" and safe_evidence and published:
+            if safe_evidence and published:
                 for node in graph.values():
                     turn = dialogue_turn(
                         node.node_id, _enum_value(node.node_type), node.attributes,
@@ -934,24 +932,49 @@ class Worker:
                     )
                     if turn is not None:
                         turns.append(turn)
-                        if hybrid and node_scope(node.attributes) == structured_scope:
+                        if (mode == "direct" or hybrid) and node_scope(node.attributes) == structured_scope:
                             scoped_turns.add(turn.key)
                 base = expand_dialogue(
                     question, turns, anchor_keys, safe_evidence, preserve_layout=preserve_layout,
                     exchange_turn_ids=scoped_turns,
                 )
-            if (mode == "deep" and safe_evidence and store is not None
+            if (not pending and (mode == "direct" or safe_evidence) and store is not None
                     and config.use_claims_and_cards and store.has_entries()
                     and structured_mode != "off"):
                 legacy = structured_mode == "prefix_legacy"
-                seen = anchor_set | ({turn.key for turn in base.support} if hybrid and base else set())
-                records = self._select_structured_records(
-                    question, store=store, scope=structured_scope, anchor_ids=seen,
-                    require_topical_match=not legacy, max_claims=8 if legacy else 6,
-                    max_cards=6 if legacy else 4, max_drilldown_nodes=8 if hybrid else 0,
-                    hybrid=hybrid,
+                seen = anchor_set | (
+                    {turn.key for turn in base.support} if (mode == "direct" or hybrid) and base else set()
                 )
+                if mode == "direct":
+                    records = self._select_structured_records(
+                        question, store=store, scope=structured_scope, anchor_ids=seen,
+                        require_topical_match=True, max_claims=4, max_cards=2,
+                        max_drilldown_nodes=4, hybrid=True,
+                    )
+                else:
+                    records = self._select_structured_records(
+                        question, store=store, scope=structured_scope, anchor_ids=seen,
+                        require_topical_match=not legacy, max_claims=8 if legacy else 6,
+                        max_cards=6 if legacy else 4, max_drilldown_nodes=8 if hybrid else 0,
+                        hybrid=hybrid,
+                    )
                 drilldown_keys = records.drilldown_node_ids
+                result["claims"] = [
+                    {"claim_id": _inspect_text(row.claim_id), "subject": _inspect_text(row.subject),
+                     "predicate": _inspect_text(row.predicate), "value": _inspect_text(row.value),
+                     "polarity": row.polarity, "status": row.status,
+                     "valid_from": _inspect_text(row.valid_from),
+                     "valid_until": _inspect_text(row.valid_until),
+                     "source_ids": [_inspect_text(_dia_id(node) or node.node_id) for node in sources]}
+                    for row, sources in sorted(records.claims, key=lambda pair: pair[0].status != "active")
+                ]
+                result["cards"] = [
+                    {"card_id": _inspect_text(row.card_id), "session_id": _inspect_text(row.session_id),
+                     "date": _inspect_text(row.date), "topic": _inspect_text(row.topic),
+                     "person": _inspect_text(row.person), "summary": _inspect_text(row.summary),
+                     "source_ids": [_inspect_text(_dia_id(node) or node.node_id) for node in sources]}
+                    for row, sources in records.cards
+                ]
             if base is not None:
                 expanded = base
                 if drilldown_keys:

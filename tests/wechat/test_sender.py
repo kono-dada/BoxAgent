@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+import sys
 from pathlib import Path
-from typing import cast
+from typing import TextIO, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -20,10 +22,51 @@ from boxagent.domain.wechat.models import (
 )
 from boxagent.infrastructure.wechat.addresses import profile_for
 from boxagent.infrastructure.wechat.database.reader import DatabaseReader
+from boxagent.infrastructure.wechat.executor import (
+    ExecutionError,
+    LLDBExecutor,
+    NativeExecutorStartupFailed,
+)
 from boxagent.infrastructure.wechat.probe import LiveObjects
 from boxagent.infrastructure.wechat.sender import NativeWeChatSender, SQLiteSendRequests
 
 from .conftest import PEER
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("lldb") is None, reason="Apple LLDB is required",
+)
+def test_native_worker_imports_with_apple_lldb_python() -> None:
+    source = Path(__file__).resolve().parents[2] / "src"
+    result = subprocess.run([
+        "/usr/bin/lldb", "--no-lldbinit", "--batch", "-o",
+        f"script import sys; sys.path.insert(0, {str(source)!r}); "
+        "from boxagent.infrastructure.wechat.executor import execute_file; "
+        "print('BOXAGENT_IMPORT_OK', flush=True)",
+    ], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0
+    assert "BOXAGENT_IMPORT_OK" in result.stdout.splitlines(), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("started", "error_type"),
+    [(False, NativeExecutorStartupFailed), (True, ExecutionError)],
+)
+def test_native_worker_startup_is_distinct_from_missing_result_after_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool, error_type: type[Exception],
+) -> None:
+    def popen(argv: list[str], *, stdout: TextIO, **_kwargs: object) -> Mock:
+        stdout.write(f"(lldb) {argv[-1]}\n")
+        if started:
+            stdout.write("BOXAGENT_WECHAT_EXECUTOR_READY\n")
+        return Mock()
+
+    executor = LLDBExecutor(1, output=tmp_path)
+    executor._snapshot = Mock()
+    executor._snapshot.json.return_value = {}
+    monkeypatch.setattr("boxagent.infrastructure.wechat.executor.subprocess.Popen", popen)
+    with pytest.raises(error_type):
+        executor.evaluate({"send": "0"})
 
 
 class Transport:

@@ -16,7 +16,9 @@ function BrowserEntry({ entry, sessionId, bridge }: { entry: Entry; sessionId: s
   async function fetchContent() {
     setError('');
     try {
-      const result = await bridge.request('context_entry', { session_id: sessionId, seq: entry.seq }) as { status: string; content: string };
+      const result = await bridge.request<{ status: string; content: string }>('context_entry', {
+        session_id: sessionId, seq: entry.seq, ...(entry.referencePart ? { part: entry.referencePart } : {}),
+      });
       if (result.status !== 'ready') throw new Error(t("该条目无法读取"));
       setContent(result.content);
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
@@ -50,7 +52,7 @@ export function ContextConsole({ state, timeline, bridge, query, show }: { state
     </div>
     <div className="console-top-grid">
       <section className="console-card"><header><h2>{t("当前上下文构成")}</h2><span className="metadata">{t('第 {0} 次连接', state.generation)}</span></header>
-        <div className="console-current"><strong>≈{fmt(state.totals.tokens)}</strong><span>tokens · {t('{0} 个条目', state.entries.length)}</span></div><Bar rows={state.composition}/><Legend rows={state.composition.filter(row => row.count > 0)}/>
+        <div className="console-current"><strong>≈{fmt(state.totals.tokens)}</strong><span>tokens · {t('{0} 个条目', state.entries.length)}</span></div><Bar rows={frames.at(-1)!.composition}/><Legend rows={frames.at(-1)!.composition}/>
       </section>
       <section className="console-card boundary-card"><header><h2>{t("观测状态")}</h2><span className="console-state">{t("宿主记录")}</span></header>
         <dl><div><dt>{t("对话模型")}</dt><dd>{state.model || state.runtime || t("未记录")}</dd></div><div><dt>{t("实际计费 tokens")}</dt><dd>{t("未提供")}</dd></div><div><dt>{t("KV 缓存命中")}</dt><dd>{t("未提供")}</dd></div><div><dt>{t("上下文窗口使用率")}</dt><dd>{t("未配置容量")}</dd></div></dl>

@@ -42,6 +42,8 @@ class MemoryRecall(TypedDict):
     evidence: object
     grounding: NotRequired[GroundedAnswer]
     supporting_memories: NotRequired[list[PublicMemoryItem]]
+    claims: NotRequired[list[dict[str, object]]]
+    cards: NotRequired[list[dict[str, object]]]
     trace: dict[str, object]
 
 
@@ -49,6 +51,9 @@ class MemoryEvidence(TypedDict):
     profile: list[dict[str, object]]
     evidence: list[PublicMemoryItem]
     narrative: list[PublicMemoryItem]
+    supporting_memories: NotRequired[list[PublicMemoryItem]]
+    claims: NotRequired[list[dict[str, object]]]
+    cards: NotRequired[list[dict[str, object]]]
     trace: dict[str, object]
 
 
@@ -210,6 +215,10 @@ class MemoryService:
 
         if support:
             response["supporting_memories"] = support
+        for key in ("claims", "cards"):
+            rows = result.get(key)
+            if isinstance(rows, list):
+                response[key] = [dict(row) for row in rows if isinstance(row, dict)]
         return response
 
     async def prepare_context(
@@ -232,12 +241,16 @@ class MemoryService:
                      if item.get("type") == "NARRATIVE"]
         evidence = [item for item in result["memories"]
                     if item.get("type") != "NARRATIVE"]
-        return {
+        context: MemoryEvidence = {
             "profile": [],
             "evidence": evidence,
             "narrative": narrative,
             "trace": {**result.get("trace", {}), "degraded": False},
         }
+        for key in ("supporting_memories", "claims", "cards"):
+            if key in result:
+                context[key] = result[key]
+        return context
 
     async def list_memories(self) -> list[BackendRecord]:
         graph = await self.snapshot(node_limit=200, edge_limit=0)

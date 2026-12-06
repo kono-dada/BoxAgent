@@ -325,6 +325,59 @@ class InteractionTimingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ApplicationSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reference_parts_support_active_and_expired_requests(self) -> None:
+        from boxagent.application.assistant import BoxAgentApplication
+
+        fields = {
+            "query_id": "q1",
+            "memory": "<boxagent_memory_context>喜欢乌龙茶</boxagent_memory_context>",
+            "environment": "时区：Asia/Shanghai", "intent": {"p_status": 0.1},
+            "screen": "浏览器", "game": "尚未开局",
+        }
+        content = (
+            "<boxagent_query_reference>\n仅供本轮参考\n"
+            + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+            + "\n</boxagent_query_reference>"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonlContextLedgerStore(Path(directory))
+            store.append(SESSION, "context/rebuild", {})
+            original = store.append(SESSION, "system/message", {
+                "category": "reference", "content": content, "tokens": estimate_tokens(content),
+            })
+            store.append(SESSION, "context/bound", {"content": content, "item_id": "old"})
+            request = store.append(SESSION, "response/requested", {})
+            store.append(SESSION, "context/expired", {"item_id": "old"})
+            store.append(SESSION, "context/deleted", {"item_id": "old"})
+            legacy = store.append(SESSION, "system/message", {
+                "category": "reference", "content": "<boxagent_query_reference>早期格式",
+                "tokens": 23,
+            })
+            application = BoxAgentApplication(
+                lambda _event: None, None, None, context_ledger=store,
+            )
+            snapshot = await application.context_snapshot(SESSION)
+            self.assertEqual(snapshot["totals"]["tokens"], 23)
+            self.assertEqual(snapshot["requests"][0]["seq"], request.seq)
+            self.assertEqual(snapshot["requests"][0]["entries"], [original.seq])
+            self.assertEqual([row["seq"] for row in snapshot["entries"]], [legacy.seq])
+            self.assertEqual(list(snapshot["reference_packets"]), [original.seq])
+            packet = snapshot["reference_packets"][original.seq]
+            self.assertEqual(packet["entry"]["tokens"], estimate_tokens(content))
+            parts = {part["category"]: part for part in packet["parts"]}
+            self.assertEqual(list(parts), list(fields)[1:])
+            self.assertLess(sum(part["tokens"] for part in parts.values()),
+                            packet["entry"]["tokens"])
+            memory = await application.context_entry(SESSION, original.seq, part="memory")
+            self.assertEqual(memory["content"], fields["memory"])
+            intent = await application.context_entry(SESSION, original.seq, part="intent")
+            self.assertEqual(json.loads(intent["content"]), fields["intent"])
+            self.assertEqual((await application.context_entry(SESSION, original.seq))["content"],
+                             content)
+            for seq, part in ((original.seq, "query_id"), (legacy.seq, "memory")):
+                missing = await application.context_entry(SESSION, seq, part=part)
+                self.assertEqual(missing["status"], "missing")
+
     async def test_snapshot_reports_corrupt_ledger_without_raising(self):
         from boxagent.application.assistant import BoxAgentApplication
 

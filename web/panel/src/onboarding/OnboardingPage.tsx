@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AudioLines, BrainCircuit, Check, ChevronDown, ChevronLeft, Cpu, Download, ExternalLink, Eye, Hand, HardDrive, MessageCircle, Mic, PackageOpen, ScanEye, ShieldCheck, X } from 'lucide-react';
 import { t } from '../i18n';
+import { wechatMessages } from '../wechat-messages';
+import { WeChatSetupFlow } from './WeChatSetupFlow';
 import { preferences, setPreferences } from '../preferences';
 import type { SetupBridge, StartupSnapshot, Step } from './types';
 
@@ -47,33 +49,8 @@ const errors: Record<string, string> = {
   task_service_failed: 'DeepSeek 服务暂不可用，请稍后重试。',
   validation_required: '配置已保存，等待验证。',
   restart_required: '准备组件时会重新启动后台服务。',
-  wechat_client_missing: '先准备一个供 BoxAgent 使用的微信副本。',
-  wechat_keys_missing: '扫码登录后，获取并校验本机读取凭据。',
-  wechat_unsupported_build: '需要微信 4.1.15（build 270115），其他构建尚未适配。',
-  wechat_source_signature_invalid: '微信组件未通过来源签名校验，请更新 BoxAgent。',
-  wechat_archive_unavailable: '安装包中的微信组件不可用，请修复或更新 BoxAgent。',
-  wechat_download_manifest_invalid: '微信组件清单无效，请修复或更新 BoxAgent。',
-  wechat_download_failed: '微信组件下载失败，请稍后重试。',
-  wechat_download_invalid: '微信安装包校验失败，已拒绝使用。',
-  wechat_close_replica_first: '请先完全退出 WeChat-BoxAgent，再点击“启动并扫码登录”。不会退出你的主微信。',
-  wechat_debugger_missing: '需要 Apple 命令行工具，请先安装后重试。',
-  wechat_debug_permission_missing: '系统暂未允许调试微信副本。请完成系统授权后重试。',
-  wechat_replica_signature_invalid: '微信副本的签名权限不兼容，请重新准备副本以修复。',
-  wechat_client_launch_failed: '微信副本未能启动，尚未进入扫码阶段。请重新准备副本并检查诊断结果。',
-  wechat_client_exited: '微信副本在登录检查完成前退出，请重新启动后重试。',
-  wechat_permission_denied: '系统未允许访问微信数据。请选择副本的数据文件夹授权后重试。',
-  wechat_choose_account: '检测到多个账号，请选择需要接入的 db_storage 文件夹。',
-  wechat_databases_missing: '尚未找到完整聊天数据库，请完成登录及同步后重试。',
-  wechat_keys_invalid: '读取凭据与当前账号不匹配，请重新登录并获取凭据。',
-  wechat_capture_timeout: '等待登录超时。请退出副本后重新开始，不会删除聊天数据。',
-  wechat_capture_stopped: '登录检查未完成，已请求释放微信副本，请重试。',
-  wechat_setup_failed: '微信检查未通过，请核对版本、系统授权与登录状态。',
-  wechat_validation_failed: '微信读取或监听尚未通过校验，暂未启用。',
-  wechat_native_check_required: '请保持副本主窗口打开，在后台运行发送预检。',
-  wechat_open_main_window_or_clear_draft: '预检未通过，请打开副本主窗口，并确认文件传输助手没有未发送草稿。',
-  wechat_dry_run_only: '后台目标定位与输入框检查通过，未发送测试消息。',
 };
-const message = (code: string) => t(errors[code] || '暂时未就绪，请检查配置或重试。');
+const message = (code: string) => t(errors[code] || wechatMessages[code] || '暂时未就绪，请检查配置或重试。');
 
 export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
   const [state, setState] = useState<StartupSnapshot | null>(null);
@@ -228,33 +205,7 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
       </>}
       {step === 'wechat' && <>
         <p className="setup-note">{t('BoxAgent 使用独立的微信副本，避免改动你原来的微信安装和聊天数据。请在副本中扫码登录，让 BoxAgent 能读取消息并代你操作。')}</p>
-        <p className="setup-note">{t('副本隔离的是安装和本地数据。同账号登录副本可能让主微信下线。')}</p>
-        <ol className="setup-wechat-steps">
-          <li><details className="setup-wechat-stage" open={state?.wechat?.client.state !== 'ready'}><summary>{t('准备微信副本')}<ChevronDown size={12} aria-hidden="true" /></summary><p>{t('BoxAgent 已为你提供验证过的微信版本，点击后会自动创建独立副本，无需自行下载。')}</p>
-            <div className="setup-actions"><button disabled={busy || !state?.wechat?.downloadAvailable} onClick={() => void action('wechat-provision')}>{t('准备微信副本')}</button></div>
-            {state?.wechat && !state.wechat.downloadAvailable && <p>{t('安装包缺少微信组件，请修复或更新 BoxAgent。')}</p>}
-            <details className="setup-details"><summary>{t('版本要求')}<ChevronDown size={12} aria-hidden="true" /></summary><p>{t('适配版本：4.1.15（build 270115）。原来的微信保持不变。')}</p></details>
-          </details></li>
-          <li><details className="setup-wechat-stage" open={state?.wechat?.client.state === 'ready' && !state?.credentials.wechatConfigured}><summary>{t('启动并扫码登录')}<ChevronDown size={12} aria-hidden="true" /></summary><p>{t('先完全退出副本，再从这里启动。用手机在微信原生窗口中扫码；本机读取凭据会在登录时获取并加密保存。')}</p>
-            <div className="setup-actions"><button disabled={busy || state?.wechat?.client.state !== 'ready'} onClick={() => void action('wechat-capture')}>{t('启动并扫码登录')}</button>
-              <button className="setup-link" disabled={busy} onClick={() => void action('wechat-choose-account')}>{t('选择账号数据文件夹')}</button></div>
-            <details className="setup-details"><summary>{t('需要安装工具或重新授权？')}<ChevronDown size={12} aria-hidden="true" /></summary>
-              <p>{t('首次登录检查和后台发送需要 Apple 命令行工具及系统调试授权。读取数据库还可能需要文件访问授权；辅助功能授权不能代替这些权限。')}</p>
-              <button disabled={busy} onClick={() => void action('wechat-developer-tools')}>{t('安装 Apple 命令行工具')}</button></details>
-          </details></li>
-          <li><details className="setup-wechat-stage" open={Boolean(state?.credentials.wechatConfigured)}><summary>{t('检查并启用')}<ChevronDown size={12} aria-hidden="true" /></summary>
-            <div className="setup-actions"><button disabled={busy || !state?.credentials.wechatConfigured} onClick={() => void action('wechat-check')}>{t('检查读取与监听')}</button>
-              <button disabled={busy || !state?.credentials.wechatConfigured} onClick={() => void action('wechat-native')}>{t('后台发送预检')}</button></div>
-            <p>{t('发送预检只定位文件传输助手和检查空草稿，不会写入或发送消息。副本主窗口需要保持打开。')}</p>
-          </details></li>
-        </ol>
-        {state?.wechat && <Status state={{ ...state, capabilities: {
-          wechat_reading: state.wechat.reading, wechat_listening: state.wechat.listening, wechat_sending: state.wechat.sending,
-        } }} names={['wechat_reading', 'wechat_listening', 'wechat_sending']} />}
-        <p className="setup-security"><ShieldCheck size={15} aria-hidden="true" /><span>{t('读取凭据只加密保存在本机。启用提醒后，相关消息和会话上下文会交给你配置的模型处理；不会自动回复联系人。')}</span></p>
-        <button className="setup-link setup-centered-action" disabled={busy || (!state?.credentials.wechatEnabled && !state?.credentials.wechatConfigured)}
-          onClick={() => void action(state?.credentials.wechatEnabled ? 'wechat-disable' : 'wechat-enable')}>
-          {t(state?.credentials.wechatEnabled ? '停用微信' : '启用微信')}</button>
+        <WeChatSetupFlow state={state} busy={busy} action={(method) => void action(method)} />
       </>}
       {step === 'ready' && <>
         <details className="setup-details setup-component-details"><summary>{t('查看能力状态')}<ChevronDown size={12} aria-hidden="true" /></summary>

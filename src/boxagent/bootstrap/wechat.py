@@ -44,17 +44,25 @@ class WeChatConfig:
     lldb: str = '/usr/bin/lldb'
 
 
-def account_root(config: WeChatConfig) -> Path:
-    if config.db_root is not None:
-        return config.db_root.expanduser().resolve(strict=True)
+def account_candidates() -> tuple[Path, ...]:
     base = (
         Path.home()
         / "Library/Containers/com.tencent.xinWeChatBoxAgent/Data/Documents/xwechat_files"
     )
-    matches = list(base.glob("*/db_storage"))
+    return tuple(path for path in base.glob("*/db_storage") if path.is_dir())
+
+
+def account_root(config: WeChatConfig) -> Path:
+    if config.db_root is not None:
+        return config.db_root.expanduser().resolve(strict=True)
+    matches = account_candidates()
     if len(matches) != 1:
         raise ValueError('Exactly one account required; provide db_root explicitly')
     return matches[0]
+
+
+def account_directory(config: WeChatConfig, account_id: str) -> Path:
+    return config.data_dir / hashlib.sha256(account_id.encode()).hexdigest()[:16]
 
 
 def build_native_wechat_sender(pid: int, *, build: str = SUPPORTED_BUILD,
@@ -70,7 +78,8 @@ def build_native_wechat_sender(pid: int, *, build: str = SUPPORTED_BUILD,
 
 
 def build_wechat_module(
-    config: WeChatConfig | None = None, *, event_sink: EventSink | None = None
+    config: WeChatConfig | None = None, *, event_sink: EventSink | None = None,
+    native_output: Path | None = None,
 ) -> WeChatModule:
     config = config or WeChatConfig()
     keys = DatabaseKeys(
@@ -79,16 +88,14 @@ def build_wechat_module(
         self_wxid=config.self_wxid,
         material=config.key_material,
     )
-    directory = private_dir(
-        config.data_dir / hashlib.sha256(keys.account_id.encode()).hexdigest()[:16]
-    )
+    directory = private_dir(account_directory(config, keys.account_id))
     snapshots = SnapshotRepository(keys, directory / "snapshots")
     reader = DatabaseReader(snapshots)
 
     def transport() -> NativeWeChatSender:
         pid, _executable = replica_process(config.app)
         return build_native_wechat_sender(
-            pid, app=config.app, output=directory / "native", lldb=config.lldb
+            pid, app=config.app, output=native_output or directory / "native", lldb=config.lldb
         )
 
     requests = SQLiteSendRequests(directory / 'send-requests.sqlite')

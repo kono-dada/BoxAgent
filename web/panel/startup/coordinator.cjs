@@ -4,7 +4,7 @@ const { STEPS, defaults, readState, atomicWrite } = require('./store.cjs');
 const { validateProviders, DEFAULT_DECISION_MODEL, PREVIEW_DECISION_MODEL } = require('./providers.cjs');
 const { PackagedRuntime } = require('./runtime.cjs');
 const { detectDesktopTools } = require('./desktop-tools.cjs');
-const { WeChatSetup } = require('./wechat.cjs');
+const { WeChatSetup, configureWeChat, connectionSteps } = require('./wechat.cjs');
 
 function canComplete(snapshot) {
   return snapshot.credentials?.dashscope === true && snapshot.credentials.deepseek === true &&
@@ -112,7 +112,7 @@ class StartupCoordinator {
     this.summary = await this.credentials.summary();
     this.emit();
   }
-  async request(method, params = {}) {
+  async request(method, params = {}, { pauseEngine } = {}) {
     if (method === 'snapshot') return this.snapshot();
     if (method === 'cancel') { this.abort.abort(); return this.snapshot(); }
     return this.operation(async signal => {
@@ -160,38 +160,28 @@ class StartupCoordinator {
         await atomicWrite(this.stateFile, this.state);
         this.permissionRepair = false;
         this.mode = 'degraded';
-      } else if (method.startsWith('wechat-')) {
+      } else if (method === 'wechat-refresh') {
+        await this.wechat.refresh(await this.credentials.load(), signal);
+        this.summary = await this.credentials.summary();
+      } else if (connectionSteps.has(method)) {
         if (!['wechat-disable', 'wechat-account'].includes(method)) {
           const checks = await this.runtime.localStatus(await this.credentials.load(), signal, ['core']);
           this.capabilities = { ...this.capabilities, ...checks };
           signal.throwIfAborted();
           if (checks.core?.state !== 'ready') throw Error('wechat_runtime_unavailable');
         }
-        await this.stopEngine();
+        await (pauseEngine || this.stopEngine)();
         this.capabilities.engine = { state: 'missing', code: 'restart_required' };
         try {
-        if (method === 'wechat-prepare') await this.wechat.prepare(params.source || '/Applications/WeChat.app', signal);
-        else if (method === 'wechat-provision') await this.wechat.provision(signal);
-        else if (method === 'wechat-download') await this.wechat.download(signal);
-        else if (method === 'wechat-capture') await this.wechat.capture(signal);
-        else if (method === 'wechat-check') await this.wechat.verify(signal);
-        else if (method === 'wechat-native') await this.wechat.verify(signal, true);
-        else if (method === 'wechat-account') {
-          await this.credentials.save({ BOXAGENT_WECHAT_DB_ROOT: params.root, BOXAGENT_WECHAT_KEY_MATERIAL: '', BOXAGENT_WECHAT_ENABLED: '0' });
-        } else if (method === 'wechat-enable') {
-          await this.wechat.verify(signal);
-          const checks = this.wechat.snapshot();
-          if (!['reading', 'listening'].every(name => checks[name]?.state === 'ready')) throw Error('wechat_validation_failed');
-          signal.throwIfAborted();
-          await this.credentials.save({ BOXAGENT_WECHAT_ENABLED: '1' });
-        } else if (method === 'wechat-disable') {
-          await this.credentials.save({ BOXAGENT_WECHAT_ENABLED: '0' });
-        } else throw Error('invalid_setup_method');
+          await configureWeChat(this.wechat, this.credentials, method, params, signal);
         } finally {
           // A failed optional connector or a cancelled capture must not leave
           // the user's conversation service stopped. No deep model reload here.
           this.summary = await this.credentials.summary();
-          if (!this.closed) await this.refreshLocal(new AbortController().signal, ['core']);
+          if (!this.closed) {
+            await this.refreshLocal(new AbortController().signal, ['core']);
+            if (this.state.completed && this.capabilities.engine?.state === 'ready') await this.enterDesktop();
+          }
         }
       } else if (method === 'permission') {
         await this.permissions.request(params.permission);

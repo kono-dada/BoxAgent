@@ -12,10 +12,20 @@ from boxagent.bootstrap.wechat import WeChatConfig
 def wechat_config(settings: Settings) -> WeChatConfig:
     defaults = WeChatConfig()
     packaged = os.environ.get('BOXAGENT_PACKAGED') == '1'
+    managed = os.environ.get('BOXAGENT_WECHAT_CONFIG_MANAGED') == '1'
+
+    def setting(name: str) -> str:
+        return os.environ.get(name, '') if managed else read_optional_setting(name)
+
     def path(name: str, fallback: Path) -> Path:
-        return Path(read_optional_setting(name) or fallback).expanduser().resolve()
+        return Path(setting(name) or fallback).expanduser().resolve()
+
     material: dict[str, str] | None = None
-    if raw := read_optional_secret('BOXAGENT_WECHAT_KEY_MATERIAL'):
+    raw = (
+        setting('BOXAGENT_WECHAT_KEY_MATERIAL') if managed
+        else read_optional_secret('BOXAGENT_WECHAT_KEY_MATERIAL')
+    )
+    if raw:
         value: object = json.loads(raw)
         if not isinstance(value, dict) or not isinstance(value.get('keys'), dict):
             raise ValueError('wechat_keys_invalid')
@@ -24,8 +34,8 @@ def wechat_config(settings: Settings) -> WeChatConfig:
             if not isinstance(name, str) or not isinstance(key, str):
                 raise ValueError('wechat_keys_invalid')
             material[name] = key
-    root = read_optional_setting('BOXAGENT_WECHAT_DB_ROOT')
-    report = read_optional_setting('BOXAGENT_WECHAT_KEYS')
+    root = setting('BOXAGENT_WECHAT_DB_ROOT')
+    report = setting('BOXAGENT_WECHAT_KEYS')
     return WeChatConfig(
         app=path(
             "BOXAGENT_WECHAT_APP",
@@ -37,10 +47,10 @@ def wechat_config(settings: Settings) -> WeChatConfig:
         key_report=Path(report).expanduser().resolve()
         if report
         else None
-        if packaged
+        if packaged or managed
         else defaults.key_report,
         data_dir=settings.data_dir / "wechat",
         key_material=material,
-        lldb=read_optional_setting("BOXAGENT_WECHAT_LLDB") or "/usr/bin/lldb",
+        lldb=setting("BOXAGENT_WECHAT_LLDB") or "/usr/bin/lldb",
         interval=float(read_optional_setting("BOXAGENT_WECHAT_POLL_INTERVAL") or "0.5"),
     )

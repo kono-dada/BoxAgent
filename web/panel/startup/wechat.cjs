@@ -1,10 +1,44 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { run } = require('./process.cjs');
-const { readJson } = require('./store.cjs');
+const { readJson, atomicWrite } = require('./store.cjs');
 const { hashFile } = require('./download.cjs');
 
 const missing = code => ({ state: 'missing', code });
+const preflightKeys = { reading: ['reading', 'listening'], sending: ['sending'] };
+const connectionSteps = new Set([
+  'wechat-provision', 'wechat-download', 'wechat-prepare', 'wechat-use-existing',
+  'wechat-account', 'wechat-current-account', 'wechat-capture', 'wechat-capture-selected',
+  'wechat-check', 'wechat-native', 'wechat-enable', 'wechat-disable',
+]);
+
+async function configureWeChat(wechat, credentials, method, params, signal) {
+  if (method === 'wechat-provision') return wechat.provision(signal);
+  if (method === 'wechat-download') return wechat.download(signal);
+  if (method === 'wechat-prepare') return wechat.prepare(params.source, signal);
+  if (method === 'wechat-use-existing') return wechat.useExisting(params.app, signal);
+  if (method === 'wechat-capture') return wechat.capture(signal);
+  if (method === 'wechat-capture-selected') return wechat.capture(signal, true);
+  if (method === 'wechat-check') return wechat.verify(signal);
+  if (method === 'wechat-native') return wechat.verify(signal, true);
+  if (method === 'wechat-account' || method === 'wechat-current-account') {
+    const root = method === 'wechat-current-account' ? await wechat.currentAccount(signal) : params.root;
+    const current = await credentials.load();
+    if (current.BOXAGENT_WECHAT_DB_ROOT === root) return;
+    signal.throwIfAborted();
+    await credentials.save({ BOXAGENT_WECHAT_DB_ROOT: root, BOXAGENT_WECHAT_KEY_MATERIAL: '', BOXAGENT_WECHAT_ENABLED: '0' });
+    wechat.resetAccountChecks();
+    return;
+  }
+  if (method === 'wechat-enable') {
+    await wechat.verify(signal);
+    const checks = wechat.snapshot();
+    if (!['reading', 'listening'].every(name => checks[name]?.state === 'ready')) throw Error('wechat_validation_failed');
+  } else if (method !== 'wechat-disable') throw Error('invalid_setup_method');
+  signal.throwIfAborted();
+  await credentials.save({ BOXAGENT_WECHAT_ENABLED: method === 'wechat-enable' ? '1' : '0' });
+}
 function materialFrom(config) {
   let value;
   try { value = JSON.parse(config.BOXAGENT_WECHAT_KEY_MATERIAL || '{}'); } catch { throw Error('wechat_keys_invalid'); }
@@ -25,6 +59,14 @@ function publicChecks(result) {
   }
   return checks;
 }
+
+function storedPreflight(value) {
+  if (!value || !Number.isSafeInteger(value.checked_at) || value.checked_at <= 0 ||
+      value.checked_at > 8640000000000000 ||
+      !['ready', 'missing', 'unavailable'].includes(value.state) ||
+      typeof value.code !== 'string' || (value.code && !/^wechat_[a-z_]+$/.test(value.code))) return null;
+  return { state: value.state, code: value.code, checked_at: value.checked_at };
+}
 function validateArchive(manifest) {
   if (manifest?.version !== 1 || manifest.clientVersion !== '4.1.15' || manifest.build !== '270115')
     throw Error('wechat_download_manifest_invalid');
@@ -42,11 +84,66 @@ class WeChatSetup {
   constructor(paths, credentials, { execute = run, progress = () => {}, fetcher = fetch } = {}) {
     Object.assign(this, { paths, credentials, execute, progress, fetcher });
     this.app = path.join(paths.data, 'integrations/wechat/WeChat-4.1.15-BoxAgent.app');
+    this.preflightFile = path.join(paths.data, 'state/wechat-preflight.json');
+    this.preflightQueue = Promise.resolve();
     this.checks = { client: missing('wechat_client_missing'), reading: missing('wechat_keys_missing'),
       listening: missing('wechat_keys_missing'), sending: missing('wechat_native_check_required') };
     this.downloadAvailable = false;
   }
   snapshot() { return { ...this.checks, downloadAvailable: this.downloadAvailable }; }
+  preflightIdentity(config) {
+    if (!config.BOXAGENT_WECHAT_DB_ROOT || !config.BOXAGENT_WECHAT_KEY_MATERIAL) return '';
+    const binding = [
+      config.BOXAGENT_WECHAT_APP || this.app, config.BOXAGENT_WECHAT_DB_ROOT,
+      config.BOXAGENT_WECHAT_KEY_MATERIAL, config.BOXAGENT_WECHAT_LLDB || '/usr/bin/lldb',
+    ];
+    return createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+  }
+  async preflightHistory(identity) {
+    if (!identity) return {};
+    const record = await readJson(this.preflightFile, null).catch(() => null);
+    if (record?.version !== 1 || record.identity !== identity) return {};
+    const checks = {};
+    for (const key of ['reading', 'listening', 'sending']) {
+      const result = storedPreflight(record.checks?.[key]);
+      if (result) checks[key] = result;
+    }
+    return checks;
+  }
+  async latestPreflights() {
+    const config = await this.credentials.load().catch(() => null);
+    return config ? this.preflightHistory(this.preflightIdentity(config)) : {};
+  }
+  async trackPreflight(kind, execute, { config, stillApplied = () => true } = {}) {
+    const keys = Object.hasOwn(preflightKeys, kind) ? preflightKeys[kind] : null;
+    if (!keys || !stillApplied()) return execute();
+    const settings = config ?? await this.credentials.load().catch(() => null);
+    const identity = settings && this.preflightIdentity(settings);
+    if (!identity || !stillApplied()) return execute();
+    let result;
+    try {
+      result = await execute();
+      return result;
+    } finally {
+      const checked_at = Date.now();
+      const write = this.preflightQueue.then(async () => {
+        if (!stillApplied() || this.preflightIdentity(await this.credentials.load()) !== identity) return;
+        const checks = await this.preflightHistory(identity);
+        for (const key of keys) {
+          checks[key] = storedPreflight({ ...result?.[key], checked_at }) ??
+            { state: 'unavailable', code: '', checked_at };
+        }
+        if (stillApplied()) await atomicWrite(this.preflightFile, { version: 1, identity, checks });
+      });
+      // Diagnostic history must not affect verification or the enable action.
+      this.preflightQueue = write.catch(() => {});
+      await this.preflightQueue;
+    }
+  }
+  resetAccountChecks() {
+    this.checks = { ...this.checks, reading: missing('wechat_keys_missing'),
+      listening: missing('wechat_keys_missing'), sending: missing('wechat_native_check_required') };
+  }
   async manifest() {
     const bundled = this.paths.resources ? await readJson(path.join(this.paths.resources, 'wechat/manifest.json'), null) : null;
     const manifest = bundled || await readJson(path.join(this.paths.root, 'scripts/wechat-clients/4.1.15.270115.json'), null);
@@ -113,6 +210,22 @@ class WeChatSetup {
         BOXAGENT_WECHAT_KEY_MATERIAL: '', BOXAGENT_WECHAT_DB_ROOT: '' });
     }
   }
+  async useExisting(app, signal) {
+    await this.call('client', { BOXAGENT_WECHAT_APP: app }, signal);
+    const current = await this.credentials.load();
+    if (current.BOXAGENT_WECHAT_APP !== app) {
+      signal.throwIfAborted();
+      await this.credentials.save({ BOXAGENT_WECHAT_APP: app, BOXAGENT_WECHAT_ENABLED: '0',
+        BOXAGENT_WECHAT_KEY_MATERIAL: '', BOXAGENT_WECHAT_DB_ROOT: '' });
+      this.resetAccountChecks();
+    }
+  }
+  async currentAccount(signal) {
+    const config = await this.credentials.load();
+    const result = await this.call('current-account', config, signal);
+    if (typeof result.root !== 'string' || !path.isAbsolute(result.root)) throw Error('wechat_setup_failed');
+    return result.root;
+  }
   async download(signal) {
     const manifest = await this.manifest();
     if (!this.downloadAvailable) throw Error('wechat_archive_unavailable');
@@ -155,20 +268,27 @@ class WeChatSetup {
     this.progress({ component: 'wechat', phase: 'installing' });
     await this.prepare(file, signal);
   }
-  async capture(signal) {
+  async capture(signal, useSelectedRoot = false) {
     const config = await this.credentials.load();
+    const root = useSelectedRoot ? config.BOXAGENT_WECHAT_DB_ROOT : '';
+    if (useSelectedRoot && !root) throw Error('wechat_choose_account');
     this.progress({ component: 'wechat', phase: 'login' });
-    const result = await this.call('capture', config, signal);
+    const result = await this.call('capture', config, signal, { root });
     if (typeof result.root !== 'string' || !path.isAbsolute(result.root)) throw Error('wechat_setup_failed');
     const encoded = JSON.stringify({ keys: result.material });
     materialFrom({ BOXAGENT_WECHAT_KEY_MATERIAL: encoded });
     // A cancelled capture cannot replace the account's previously valid material.
     signal.throwIfAborted();
-    await this.credentials.save({ BOXAGENT_WECHAT_KEY_MATERIAL: encoded, BOXAGENT_WECHAT_DB_ROOT: result.root });
+    const update = { BOXAGENT_WECHAT_KEY_MATERIAL: encoded, BOXAGENT_WECHAT_DB_ROOT: result.root };
+    if (config.BOXAGENT_WECHAT_ENABLED === '1' && result.root !== config.BOXAGENT_WECHAT_DB_ROOT)
+      update.BOXAGENT_WECHAT_ENABLED = '0';
+    await this.credentials.save(update);
   }
   async verify(signal, native = false) {
     const config = await this.credentials.load();
-    await this.call(native ? 'native' : 'verify', config, signal);
+    await this.trackPreflight(native ? 'sending' : 'reading',
+      () => this.call(native ? 'native' : 'verify', config, signal),
+      { config, stillApplied: () => !signal?.aborted });
   }
 }
-module.exports = { WeChatSetup, materialFrom, validateArchive, publicChecks };
+module.exports = { WeChatSetup, materialFrom, validateArchive, publicChecks, configureWeChat, connectionSteps };

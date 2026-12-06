@@ -32,3 +32,31 @@ test('category differences reflect reference removal while keeping formal histor
   assert.deepEqual(JSON.parse(JSON.stringify(model.categoryDelta(frame, previous, 'reference'))), { items: -1, tokens: -50 });
   assert.deepEqual(JSON.parse(JSON.stringify(model.categoryDelta(frame, previous, 'user'))), { items: 1, tokens: 3 });
 });
+
+test('reference sections are independently visible and share the original packet cost', () => {
+  const old = entry(3, 'reference', 40), active = entry(9, 'reference', 20);
+  const frames = framesOf({
+    entries: [entry(1, 'profile', 10), active], provider_entries: [active], totals: { tokens: 30 },
+    requests: [request(5, [1, 3], [1, 3], []), request(10, [1, 9], [9], [3])],
+    reference_packets: {
+      3: { entry: old, parts: [
+        { category: 'memory', tokens: 21, preview: '记住乌龙茶' },
+        { category: 'environment', tokens: 6, preview: '早上' },
+        { category: 'intent', tokens: 5, preview: '对话意图' },
+      ] },
+      9: { entry: active, parts: [{ category: 'environment', tokens: 14, preview: '下午' }] },
+    },
+  }, []);
+  assert.equal(frames[0].missing, 0);
+  assert.deepEqual(frames[0].entries.filter(row => row.seq === 3).map(row => row.category),
+    ['memory', 'environment', 'intent', 'reference']);
+  assert.equal(frames[0].entries.find(row => row.category === 'memory').referencePart, 'memory');
+  assert.equal(frames[0].composition.find(row => row.key === 'reference').tokens, 8);
+  assert.equal(frames[0].tokens, 50);
+  assert.equal(frames[0].composition.reduce((sum, row) => sum + row.tokens, 0), 50);
+  assert.deepEqual(frames[1].removed, [3]);
+  assert.deepEqual(frames.at(-1).entries.map(row => row.category),
+    ['profile', 'environment', 'reference']);
+  assert.equal(frames.at(-1).composition.reduce((sum, row) => sum + row.tokens, 0), 30);
+  assert.deepEqual(frames.at(-1).removed, []);
+});

@@ -21,12 +21,13 @@ from boxagent.application.skill_authoring import (
     is_pending_skill_confirmation,
 )
 from boxagent.application.web_research import WebResearchService
+from boxagent.application.wechat.diagnostics import WeChatDiagnostics
 from boxagent.core.events import StateEvents
 from boxagent.core.ids import new_event_id
 from boxagent.core.states import Executor, Snapshot, Voice
 from boxagent.domain.context import project_context
 from boxagent.domain.context.contracts import ContextObserver
-from boxagent.domain.context.models import LedgerEvent
+from boxagent.domain.context.models import LedgerEvent, reference_fields
 from boxagent.domain.conversation.models import InteractionContext, ProductEvent
 from boxagent.domain.conversation.service import ConversationService
 from boxagent.domain.events.models import EventBatch, EventDecision
@@ -133,6 +134,7 @@ class BoxAgentApplication:
         self._closed = False
         self.external_events: ExternalEventIntegration | None = None
         self.wechat_tools: WeChatToolGateway | None = None
+        self.wechat_diagnostics: WeChatDiagnostics | None = None
         self._notification_history_lock = asyncio.Lock()
 
     async def start(self) -> None:
@@ -550,15 +552,29 @@ class BoxAgentApplication:
             self.context_cache[session_id] = cached
         return {"status": "ready", "session_title": title, "source": source, **cached[1]}
 
-    async def context_entry(self, session_id: str, seq: int) -> dict[str, object]:
+    async def context_entry(
+        self, session_id: str, seq: int, *, part: str = "",
+    ) -> dict[str, object]:
         """Return the full model-visible text of one ledger entry."""
         if self.context_ledger is None or not session_id:
             return {"status": "unavailable", "content": ""}
         events, _source = await self._context_events(session_id)
         for event in events:
-            if event.seq == int(seq):
-                return {"status": "ready", "seq": event.seq,
-                        "content": str(event.data.get("content") or "")}
+            if event.seq != int(seq):
+                continue
+            content = str(event.data.get("content") or "")
+            if part:
+                if event.type != "system/message" or event.data.get("category") not in {
+                    "reference", "system_other",
+                }:
+                    break
+                value = reference_fields(content).get(part)
+                if value is None:
+                    break
+                content = value if isinstance(value, str) else json.dumps(
+                    value, ensure_ascii=False, indent=2,
+                )
+            return {"status": "ready", "seq": event.seq, "content": content}
         return {"status": "missing", "content": ""}
 
     async def memory_snapshot(

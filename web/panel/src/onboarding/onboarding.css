@@ -67,12 +67,15 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .setup-journey { display: flex; align-items: center; gap: 12px; }
 .setup-wechat-steps { margin: 12px 0; padding-left: 20px; }
-.setup-wechat-steps li { margin-bottom: 18px; padding-left: 4px; }
-.setup-wechat-steps h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.setup-wechat-steps > li { margin-bottom: 16px; padding-left: 4px; }
 .setup-wechat-steps p { color: var(--setup-secondary); line-height: 1.65; margin: 6px 0; }
 .setup-wechat-steps .setup-actions { flex-wrap: wrap; justify-content: flex-start; }
 .setup-wechat-stage > summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; min-height: 28px; }
 .setup-wechat-stage[open] > summary svg { transform: rotate(180deg); }
+.wechat-setup-status { list-style: none; padding: 0; }
+.wechat-setup-status > li { margin-top: 8px; }
+.wechat-setup-status strong { margin-inline-end: 8px; }
+.wechat-setup-status .is-ready { color: var(--setup-signal); }
 .setup-shell[data-step='wechat'] .setup-content { padding-right: 10px; }
 .setup-shell[data-step='wechat'] .setup-note { line-height: 1.7; }
 .setup-journey button {

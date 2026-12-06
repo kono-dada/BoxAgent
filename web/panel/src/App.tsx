@@ -248,7 +248,7 @@ export function App({ bridge }: { bridge: PanelBridge }) {
               hidden={!settingViews.has(route.view)}
             >
               {bridge.openSetup && <button onClick={() => bridge.openSetup?.()}>{t('配置与修复')}</button>}
-              {(['settings', 'interface', 'appearance', 'persona', 'controls', 'errors'] as View[]).map((view) => (
+              {(['settings', 'interface', 'appearance', 'persona', 'controls', 'wechat', 'errors'] as View[]).map((view) => (
                 <button
                   key={view}
                   data-view={view}

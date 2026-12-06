@@ -7,6 +7,11 @@ export interface Entry {
   tokens: number;
   preview: string;
   time?: number;
+  referencePart?: string;
+}
+export interface ReferencePacket {
+  entry: Entry;
+  parts: { category: string; tokens: number; preview: string }[];
 }
 export interface Composition {
   key: string;
@@ -42,6 +47,7 @@ export interface ContextSnapshot {
   totals: { tokens: number; entries: number };
   entries: Entry[];
   provider_entries: Entry[];
+  reference_packets?: Record<string, ReferencePacket>;
   composition: Composition[];
   requests: RequestSnapshot[];
   turns: Turn[];
@@ -348,6 +354,8 @@ export interface TrayMenuModel {
 }
 export interface PanelBridge extends Bridge {
   openSetup?(): void;
+  wechatRepair?(method: WeChatRepairMethod): Promise<WeChatRepairSnapshot>;
+  onWeChatRepair?(callback: (snapshot: WeChatRepairSnapshot) => void): () => void;
   errors(): Promise<RecordData[]>;
   onState(callback: (state: RuntimeState) => void): () => void;
   onCamera(callback: (state: CameraSnapshot) => void): () => void;
@@ -398,3 +406,4 @@ export interface PetFrame {
   state: string;
   pointer: number[];
 }
+import type { WeChatRepairMethod, WeChatRepairSnapshot } from './onboarding/types';

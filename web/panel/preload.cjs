@@ -8,6 +8,8 @@ function subscribe(channel, callback) {
 }
 contextBridge.exposeInMainWorld("boxagent", {
   ...(process.argv.includes('--boxagent-setup') ? { openSetup: () => ipcRenderer.send('setup:open') } : {}),
+  wechatRepair: method => ipcRenderer.invoke('wechat:repair', method),
+  onWeChatRepair: callback => subscribe('wechat:repair-state', callback),
   request: async (method, params) => {
     try {
       return await ipcRenderer.invoke("engine:request", method, params);

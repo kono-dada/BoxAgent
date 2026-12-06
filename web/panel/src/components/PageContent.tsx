@@ -8,6 +8,7 @@ import { Persona } from '../pages/PersonaPage';
 import { Skills } from '../pages/SkillsPage';
 import { Runs } from '../pages/RunsPage';
 import { Controls } from '../pages/ControlsPage';
+import { WeChatPage } from '../pages/WeChatPage';
 import { SettingsOverview, InterfacePreferences } from '../pages/SettingsPage';
 import { Timeline, DiagnosticLogs } from '../pages/ObservationPages';
 import { useAction, type Refresh } from '../hooks/useAction';
@@ -61,6 +62,8 @@ export function PageContent({
         <SettingsOverview runtime={runtime} navigate={navigate} />
       ) : view === 'interface' ? (
         <InterfacePreferences />
+      ) : view === 'wechat' ? (
+        <WeChatPage bridge={bridge} />
       ) : view === 'conversation' ? (
         <Conversation {...shared} data={data} />
       ) : view === 'appearance' ? (

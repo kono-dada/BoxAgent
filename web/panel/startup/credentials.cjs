@@ -59,7 +59,8 @@ class CredentialStore {
     return { dashscope: Boolean(env.DASHSCOPE_API_KEY), deepseek: Boolean(env.DEEPSEEK_API_KEY),
       workspace: env.BOXAGENT_DASHSCOPE_WORKSPACE_ID || '', provider: env.BOXAGENT_TASK_PROVIDER || 'deepseek',
       embeddingKeepMultimodal: env.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL === '1',
-      wechatEnabled: env.BOXAGENT_WECHAT_ENABLED === '1', wechatConfigured: Boolean(env.BOXAGENT_WECHAT_KEY_MATERIAL && env.BOXAGENT_WECHAT_DB_ROOT) };
+      wechatEnabled: env.BOXAGENT_WECHAT_ENABLED === '1', wechatAccountSelected: Boolean(env.BOXAGENT_WECHAT_DB_ROOT),
+      wechatConfigured: Boolean(env.BOXAGENT_WECHAT_KEY_MATERIAL && env.BOXAGENT_WECHAT_DB_ROOT) };
   }
 }
 module.exports = { CredentialStore, KEYS, SETTINGS };

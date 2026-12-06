@@ -523,6 +523,13 @@ def create_application(
             character_budget=app_settings.qwen_history_character_budget,
         ),
     )
+    if sys.platform == "darwin":
+        from boxagent.application.wechat.diagnostics import WeChatDiagnostics
+        from boxagent.bootstrap.wechat_onboarding import diagnose_connection
+
+        application.wechat_diagnostics = WeChatDiagnostics(
+            partial(diagnose_connection, app_settings),
+        )
     game_enabled = sys.platform == "darwin" and app_settings.game_companion_enabled
     game_entry_inbox = None
     if app_settings.wechat_enabled or game_enabled:

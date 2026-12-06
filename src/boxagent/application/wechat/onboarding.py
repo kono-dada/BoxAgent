@@ -12,11 +12,14 @@ class Check(TypedDict):
     code: str
 
 
-class SetupResult(TypedDict, total=False):
-    client: Check
+class ConnectionChecks(TypedDict, total=False):
     reading: Check
     listening: Check
     sending: Check
+
+
+class SetupResult(ConnectionChecks, total=False):
+    client: Check
     app: str
     root: str
     material: dict[str, str]
@@ -42,10 +45,15 @@ class WeChatOnboarding:
     check_client: Callable[[Path], None]
     acquire_keys: AcquireKeys
     verify_account: VerifyAccount
+    find_current_account: Callable[[Path], Path]
 
     def prepare(self, source: Path, destination: Path) -> SetupResult:
         app = self.prepare_client(source, destination)
         return {'app': str(app), 'client': {'state': 'ready', 'code': ''}}
+
+    def current_account(self, app: Path) -> SetupResult:
+        self.check_client(app)
+        return {'root': str(self.find_current_account(app))}
 
     def capture(self, app: Path, root: Path | None, *, lldb: Path,
                 cancelled: Callable[[], bool]) -> SetupResult:

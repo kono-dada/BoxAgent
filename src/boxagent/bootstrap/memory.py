@@ -23,6 +23,7 @@ from boxagent.domain.conversation.contracts import SessionStore
 from boxagent.domain.conversation.models import ProductEvent
 from boxagent.domain.memory.activation import ActivationListener
 from boxagent.domain.memory.contracts import MemoryBackend, MemoryLog
+from boxagent.domain.memory.policy import contains_secret
 from boxagent.domain.memory.service import MemoryService
 from boxagent.domain.memory.visual import VisualEpisodeBackend, VisualEvidence, VisualMemorySource
 from boxagent.infrastructure.context.intent import IntentReference
@@ -88,6 +89,25 @@ def create_memory_module(
     )
     profile_store = JsonProfileStore(
         app_settings.data_dir / "memory/projections/profile.json")
+
+    async def profile_context(
+        session_id: str, source_event_id: str, *, observation: str = "",
+    ) -> list[str]:
+        events = await conversation_store.read_events(session_id)
+        cutoff = next(
+            (i for i, event in enumerate(events)
+             if source_event_id and event.event_id == source_event_id),
+            None,
+        )
+        messages = [
+            f"{event.role}: {event.content[:240]}"
+            for event in events[:cutoff]
+            if event.type == "message.final" and event.role in {"user", "assistant"}
+            and event.content and not contains_secret(event.content)
+            and (cutoff is not None or event.content != observation)
+        ]
+        return messages[-6:]
+
     profile_projector = ProfileProjector(
         profile_store,
         DeepSeekProfileConstructor(
@@ -95,6 +115,7 @@ def create_memory_module(
             base_url=app_settings.deepseek_base_url,
             model=app_settings.deepseek_model,
         ),
+        context_loader=profile_context,
     )
     context = MemoryContextProvider(backend, profile_store)
     service = MemoryService(
