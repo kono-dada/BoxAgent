@@ -75,7 +75,8 @@ class GraphBackend:
         self.graph_db = NetworkXGraphDB()
         if path.exists():
             self.graph_db.load(str(path))
-        self.memory_builder = SimpleNamespace(_build_magma=self._build)
+        self.memory_builder = SimpleNamespace(_build_magma=self._build,
+                                              jev_config=SimpleNamespace(answer_top_k=40))
         self.remember_calls = 0
 
     def _build(self, text, *, timestamp, metadata):

@@ -3,15 +3,20 @@
 const LABELS = { microphone: '麦克风', speech: '语音识别', screen: '屏幕录制', accessibility: '辅助功能' };
 const STATUS = { granted: '已授权', denied: '未授权', restricted: '系统限制', 'not-determined': '尚未申请', unavailable: '不可用' };
 class LocalPermissions {
-  constructor({ permissions, dialog, record = () => {} }) {
-    Object.assign(this, { permissions, dialog, record });
+  constructor({ permissions, dialog, record = () => {}, onChange = () => {} }) {
+    Object.assign(this, { permissions, dialog, record, onChange });
     this.showing = null;
   }
   snapshot() { return this.permissions.snapshot(); }
   async refresh() {
     const snapshot = await this.permissions.refresh();
     this.record(snapshot);
+    this.onChange(snapshot);
     return snapshot;
+  }
+  async request(key) {
+    await this.permissions.request(key);
+    return this.refresh();
   }
   missing() {
     const snapshot = this.snapshot();

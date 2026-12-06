@@ -9,7 +9,7 @@
 
 Electron 主进程管理透明桌宠、React 对话小窗和按需创建的伙伴控制台。关闭控制台后，桌宠、共享 Engine 连接和本机服务继续运行。桌宠小窗通常宽 414 点、高度上限 345 点，按人物肩部停靠。硬件副屏的聊天靠一侧，宽度通常为 360–480 点。长历史可滚动，收起小窗后保留消息和草稿，任务进度显示在角色脚下。展开小窗时，任务进度显示在标题栏任务灵动岛。重复启动复用同一个 Electron 实例。详见 [显示说明](../../docs/desktop-displays.md) 和 [交互设计稿](../../docs/design/companion/index.html)。
 
-应用身份为 BoxAgent。`scripts/launch.cjs` 在 `.runtime/desktop/BoxAgent.app` 准备本机产品 bundle，设置显示名、进程名、bundle ID 和图标，保留依赖目录里的 Electron.app；源或图标变化时重建，否则直接复用。完整 `.command` 启动与独立 `pnpm start` 均使用此入口。它是源码运行环境，完整启动仍通过 `.command` 注入 Python/Engine 参数，不是可独立分发的安装包。
+应用身份为 BoxAgent。`scripts/launch.cjs` 在 `.runtime/desktop/BoxAgent.app` 准备本机产品 bundle，设置显示名、进程名、bundle ID 和图标，优先使用 `BOXAGENT_SIGN_IDENTITY` 或本机钥匙串 `BoxAgent Local Dev` 证书签名（未配置时回退临时签名；详见 [macOS 本地开发包稳定签名指南](../../docs/macos-local-signing.md)），保留依赖目录里的 Electron.app；源、图标或签名身份变化时重建，否则直接复用。完整 `.command` 启动与独立 `pnpm start` 均使用此入口。它是源码运行环境，完整启动仍通过 `.command` 注入 Python/Engine 参数，不是可独立分发的安装包。
 
 图标源位于 `public/brand/`：白底、奶油色小猫从纸盒探头的 SVG，PNG / ICNS 用于 Dock/控制台，单色 template 图标用于菜单栏。执行 `pnpm exec electron scripts/render-icons.cjs` 可离线重新导出。MiraJelly 的命名、Dock 与 template 图标处理作为实现参考，未复制其图标。
 

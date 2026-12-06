@@ -1,7 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { STEPS, defaults, readState, atomicWrite } = require('./store.cjs');
-const { validateProviders } = require('./providers.cjs');
+const { validateProviders, DEFAULT_DECISION_MODEL, PREVIEW_DECISION_MODEL } = require('./providers.cjs');
 const { PackagedRuntime } = require('./runtime.cjs');
 const { detectDesktopTools } = require('./desktop-tools.cjs');
 const { WeChatSetup } = require('./wechat.cjs');
@@ -9,7 +9,7 @@ const { WeChatSetup } = require('./wechat.cjs');
 function canComplete(snapshot) {
   return snapshot.credentials?.dashscope === true && snapshot.credentials.deepseek === true &&
     Boolean(snapshot.credentials.workspace) && snapshot.credentials.provider === 'deepseek' &&
-    ['core', 'memory', 'vision', 'engine', 'qwen', 'task'].every(name => snapshot.capabilities[name]?.state === 'ready') &&
+    ['core', 'memory', 'vision', 'engine', 'qwen', 'decision', 'task'].every(name => snapshot.capabilities[name]?.state === 'ready') &&
     (!snapshot.credentials.wechatEnabled || ['reading', 'listening'].every(name => snapshot.wechat?.[name]?.state === 'ready'));
 }
 class StartupCoordinator {
@@ -33,6 +33,7 @@ class StartupCoordinator {
   snapshot() {
     return { mode: this.mode, onboarding: this.state, credentials: this.summary, capabilities: this.capabilities,
       permissions: this.permissions.snapshot(), permissionRepair: this.permissionRepair,
+      decisionPreviewMigrated: this.state.decisionVerificationPending === true,
       busy: this.busy, error: this.error, progress: this.progress,
       wechat: this.wechat.snapshot(),
       canComplete: canComplete({ capabilities: this.capabilities, credentials: this.summary, wechat: this.wechat.snapshot() }), packaged: this.paths.packaged };
@@ -50,17 +51,31 @@ class StartupCoordinator {
   async start() {
     return this.operation(async signal => {
       this.state = await readState(this.stateFile);
+      const saved = await this.credentials.load();
+      if (saved.BOXAGENT_DECISION_MODEL === PREVIEW_DECISION_MODEL) {
+        this.state = { ...this.state, step: 'providers', decisionVerificationPending: true };
+        await atomicWrite(this.stateFile, this.state);
+        await this.credentials.save({ BOXAGENT_DECISION_MODEL: DEFAULT_DECISION_MODEL });
+      }
       this.summary = await this.credentials.summary();
       // Load only bundled metadata here; no data access, launch or debugger attachment at startup.
       await this.wechat.manifest().catch(() => {});
       this.mode = this.state.completed ? 'repair' : 'needs_setup';
       const configured = this.summary.dashscope && this.summary.deepseek && this.summary.workspace && this.summary.provider === 'deepseek';
       if (this.state.completed && !configured) this.state = { ...this.state, step: 'providers' };
-      // Returning users already passed the complete gate. Start their companion
-      // after core/Engine health; model initialization is a setup/repair check.
-      await this.refreshLocal(signal, this.state.completed ? ['core'] : undefined);
+      const returning = this.state.completed && !this.state.decisionVerificationPending;
+      const components = returning ? (this.paths.packaged ? ['core', 'embedding'] : ['core']) : undefined;
+      await this.refreshLocal(signal, components);
+      // Returning users check only the embedding receipt. A model load belongs
+      // to installation and the Engine rather than the startup check.
+      if (returning && configured && this.paths.packaged && this.capabilities.embedding?.state !== 'ready') {
+        this.capabilities.memory = this.capabilities.embedding ?? { state: 'missing', code: 'embedding_missing' };
+        this.state = { ...this.state, step: 'components' };
+        await atomicWrite(this.stateFile, this.state);
+        return;
+      }
       // No API calls or permission requests until the user chooses to validate.
-      if (this.state.completed && configured && this.capabilities.engine?.state === 'ready') {
+      if (returning && configured && this.capabilities.engine?.state === 'ready') {
         const permissions = this.permissions.snapshot();
         const missing = ['microphone', 'speech', 'screen', 'accessibility']
           .some(name => permissions[name] !== 'granted' && permissions[name] !== true);
@@ -86,10 +101,12 @@ class StartupCoordinator {
     this.capabilities.desktop = { state: tools.codex && tools.client ? 'ready' : 'missing', code: tools.codex && tools.client ? '' : 'desktop_tools_missing' };
     this.capabilities = { ...this.capabilities, ...await this.runtime.localStatus(config, signal, components) };
     if (signal.aborted) return;
-    if (this.capabilities.core?.state === 'ready') {
+    const embeddingUpgrade = (components?.includes('embedding') && this.capabilities.embedding?.state !== 'ready') ||
+      this.capabilities.memory?.code === 'embedding_missing';
+    if (this.capabilities.core?.state === 'ready' && !embeddingUpgrade) {
       try { await this.ensureEngine(this.runtime.environment(resolved)); this.capabilities.engine = { state: 'ready', code: '' }; }
       catch { this.capabilities.engine = { state: 'unavailable', code: 'engine_start_failed' }; }
-    } else this.capabilities.engine = { state: 'missing', code: 'core_missing' };
+    } else this.capabilities.engine = { state: 'missing', code: embeddingUpgrade ? 'embedding_missing' : 'core_missing' };
     if (!config.DASHSCOPE_API_KEY || !config.BOXAGENT_DASHSCOPE_WORKSPACE_ID)
       this.capabilities.qwen = { state: 'missing', code: 'qwen_configuration_missing' };
     this.summary = await this.credentials.summary();
@@ -105,14 +122,19 @@ class StartupCoordinator {
       } else if (method === 'save') {
         if (Object.keys(params).some(key => key.startsWith('BOXAGENT_WECHAT_'))) throw Error('invalid_configuration');
         await this.credentials.save(params);
+        if (Object.keys(params).length === 1 && Object.hasOwn(params, 'BOXAGENT_EMBEDDING_KEEP_MULTIMODAL')) {
+          await this.refreshLocal(signal, ['memory']);
+          return;
+        }
         this.capabilities.qwen = { state: 'checking', code: 'validation_required' };
         this.capabilities.task = { state: 'checking', code: 'validation_required' };
+        this.capabilities.decision = { state: 'checking', code: 'validation_required' };
         this.summary = await this.credentials.summary();
         await this.stopEngine();
         this.capabilities.engine = { state: 'missing', code: 'restart_required' };
       } else if (method === 'validate') {
         const config = await this.credentials.load();
-        this.capabilities = { ...this.capabilities, ...await this.validate(config, { signal }) };
+        this.capabilities = { ...this.capabilities, ...await this.validate(this.runtime.environment(config), { signal }) };
       } else if (method === 'install') {
         if (!this.paths.packaged) throw Error('development_install_required');
         await this.stopEngine();
@@ -175,12 +197,14 @@ class StartupCoordinator {
         await this.permissions.request(params.permission);
       } else if (method === 'complete') {
         await this.refreshLocal(signal);
-        if (this.summary.wechatEnabled) await this.wechat.refresh(await this.credentials.load(), signal, { deep: true });
-        this.capabilities = { ...this.capabilities, ...await this.validate(await this.credentials.load(), { signal }) };
+        const config = await this.credentials.load();
+        if (this.summary.wechatEnabled) await this.wechat.refresh(config, signal, { deep: true });
+        this.capabilities = { ...this.capabilities, ...await this.validate(this.runtime.environment(config), { signal }) };
         if (signal.aborted || !canComplete({ capabilities: this.capabilities, credentials: this.summary, wechat: this.wechat.snapshot() })) throw Error('capabilities_not_ready');
         // Persist completion only after the desktop itself successfully opens.
         await this.enterDesktop();
         this.state = { ...this.state, completed: true, step: 'ready', completedAt: new Date().toISOString(),
+          decisionVerificationPending: false,
           ...(this.permissionReviewIdentity ? { permissionReviewIdentity: this.permissionReviewIdentity } : {}) };
         await atomicWrite(this.stateFile, this.state);
         this.mode = this.capabilities.task?.state === 'ready' && this.capabilities.desktop?.state === 'ready' ? 'ready' : 'degraded';

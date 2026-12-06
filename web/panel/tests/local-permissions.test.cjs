@@ -50,3 +50,28 @@ test('all four grants are required for a complete permission report', () => {
   const { controller } = fixture({ microphone: 'granted', speech: 'granted', screen: 'granted', accessibility: true });
   assert.equal(controller.missing(), false);
 });
+
+test('request() authorizes a single permission and notifies onChange on refresh/request', async () => {
+  let state = { microphone: 'not-determined', speech: 'granted', screen: 'denied', accessibility: false };
+  const changes = [], requests = [], records = [];
+  const controller = new LocalPermissions({
+    permissions: {
+      snapshot: () => state,
+      refresh: async () => state,
+      request: async key => {
+        requests.push(key);
+        if (key === 'microphone') state = { ...state, microphone: 'granted' };
+      },
+      close: () => {},
+    },
+    record: value => records.push(value),
+    onChange: value => changes.push(value),
+    dialog: { showMessageBox: async () => ({ response: 5 }) },
+  });
+  const updated = await controller.request('microphone');
+  assert.deepEqual(requests, ['microphone']);
+  assert.equal(updated.microphone, 'granted');
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].microphone, 'granted');
+  assert.equal(records.length, 1);
+});

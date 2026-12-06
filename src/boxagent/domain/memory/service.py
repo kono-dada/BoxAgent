@@ -6,10 +6,15 @@ evidence; job files are delivery state, not a second memory database.
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
+from boxagent.domain.memory.activation import (
+    ActivationListener,
+    MemoryActivation,
+    build_memory_activation,
+)
 from boxagent.domain.memory.contracts import (
     BackendRecord,
     MemoryBackend,
@@ -18,6 +23,7 @@ from boxagent.domain.memory.contracts import (
     ProfileProjection,
 )
 from boxagent.domain.memory.evidence import PublicMemoryItem, public_memory_items
+from boxagent.domain.memory.grounding import GroundedAnswer
 from boxagent.domain.memory.policy import (
     MEMORY_QUERY_LIMIT,
     MEMORY_TEXT_LIMIT,
@@ -34,6 +40,8 @@ class MemoryRecall(TypedDict):
     message: str
     memories: list[PublicMemoryItem]
     evidence: object
+    grounding: NotRequired[GroundedAnswer]
+    supporting_memories: NotRequired[list[PublicMemoryItem]]
     trace: dict[str, object]
 
 
@@ -52,15 +60,29 @@ class MemoryService:
         projection_callback: Callable[[], object] | None = None,
         backend_recall_timeout: float = 2.0,
         profile_projector: ProfileProjection | None = None,
+        on_activation: ActivationListener | None = None,
     ) -> None:
         self.backend = backend
         self.job_store = job_store
         self.projection_callback = projection_callback
         self.profile_projector = profile_projector
         self.backend_recall_timeout = backend_recall_timeout
+        self._on_activation = on_activation
+        self._last_activation: MemoryActivation | None = None
         self.recalled_memory_ids: set[str] = set()
         self.recalled_memory_content: dict[str, str] = {}
         self.prewarm_task: asyncio.Task[None] | None = None
+
+    def last_activation(self) -> MemoryActivation | None:
+        return self._last_activation
+
+    def _emit_activation(self, activation: MemoryActivation) -> None:
+        if self._on_activation is None:
+            return
+        try:
+            self._on_activation(activation)
+        except Exception:
+            logger.warning("memory activation listener failed", exc_info=True)
 
     async def start(self) -> None:
         if self.prewarm_task is None and self.backend is not None:
@@ -146,30 +168,57 @@ class MemoryService:
             **result,
         }
 
-    async def recall(self, query: object, *, top_k: int = 5, mode: str = "deep") -> MemoryRecall:
+    async def recall(
+        self, query: object, *, top_k: int | None = None, mode: str = "deep",
+        consumer: str = "recall",
+    ) -> MemoryRecall:
         query = require_text(query, name="query", limit=MEMORY_QUERY_LIMIT)
         backend = self._require_backend()
+        options = {} if top_k is None else {"top_k": top_k}
         try:
-            result = await backend.query(query, top_k=top_k, mode=mode)
+            result = await backend.query(query, mode=mode, **options)
         except TypeError as exc:
             if "mode" not in str(exc):
                 raise
-            result = await backend.query(query, top_k=top_k)
+            result = await backend.query(query, top_k=5 if top_k is None else top_k)
         memories = public_memory_items(result.get("memories", []))
-        self._remember_recalled(memories)
-        return {
+        support = public_memory_items(result.get("supporting_memories", []))
+        self._remember_recalled([*memories, *support])
+        trace = result.get("trace", {})
+        resolved_top_k = (
+            top_k if top_k is not None else (5 if mode == "direct" else max(len(memories), 1))
+        )
+        activation = build_memory_activation(
+            query=query,
+            mode=mode,
+            consumer=consumer,
+            top_k=resolved_top_k,
+            raw=result.get("activation"),
+            memories=memories,
+            supporting_memories=support,
+            trace=trace if isinstance(trace, dict) else {},
+        )
+        self._last_activation = activation
+        self._emit_activation(activation)
+        response: MemoryRecall = {
             "status": "succeeded",
             "message": "找到了相关记忆。" if memories else "没有找到相关记忆。",
             "memories": memories,
             "evidence": result.get("evidence", ""),
-            "trace": result.get("trace", {}),
+            "trace": trace,
         }
 
-    async def prepare_context(self, query: str, *, top_k: int = 5) -> MemoryEvidence:
+        if support:
+            response["supporting_memories"] = support
+        return response
+
+    async def prepare_context(
+        self, query: str, *, top_k: int = 5, consumer: str = "direct"
+    ) -> MemoryEvidence:
         """L2: one bounded Jev-Mem retrieval using the raw user query."""
         try:
             result = await asyncio.wait_for(
-                self.recall(query, top_k=top_k, mode="direct"),
+                self.recall(query, top_k=top_k, mode="direct", consumer=consumer),
                 timeout=self.backend_recall_timeout)
         except asyncio.CancelledError:
             raise
@@ -203,9 +252,14 @@ class MemoryService:
             query=query, selected_id=selected_id,
             node_limit=node_limit, edge_limit=edge_limit)
 
-    async def delete_node(self, memory_id: object) -> BackendRecord:
+    async def delete_node(
+        self, memory_id: object, *,
+        on_deleted: Callable[[object], Awaitable[None]] | None = None,
+    ) -> BackendRecord:
         memory_id = require_text(memory_id, name="memory_id", limit=200)
         result = await self._require_backend().forget([memory_id])
+        if on_deleted is not None:
+            await on_deleted(result.get("deleted"))
         self.recalled_memory_ids.discard(memory_id)
         self.recalled_memory_content.pop(memory_id, None)
         if self.profile_projector is not None:
@@ -216,13 +270,18 @@ class MemoryService:
                 "deleted": deleted, "missing": result.get("missing", []),
                 "memory_count": result.get("memory_count")}
 
-    async def forget(self, memory_ids: object) -> BackendRecord:
+    async def forget(
+        self, memory_ids: object, *,
+        on_deleted: Callable[[object], Awaitable[None]] | None = None,
+    ) -> BackendRecord:
         memory_ids = require_memory_ids(memory_ids)
         unseen = [item for item in memory_ids
                   if item not in self.recalled_memory_ids]
         if unseen:
             raise ValueError("删除前必须先检索并使用 recall_memory 返回的精确 ID")
         result = await self._require_backend().forget(memory_ids)
+        if on_deleted is not None:
+            await on_deleted(result.get("deleted"))
         deleted = public_memory_items(result.get("deleted", []))
         self.recalled_memory_ids.difference_update(memory_ids)
         for memory_id in memory_ids:

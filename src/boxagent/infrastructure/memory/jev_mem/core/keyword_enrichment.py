@@ -1,213 +1,130 @@
-"""
-Keyword Extraction and Content Enrichment Module
-
-Extracts keywords and enriches content before embedding to improve search accuracy.
-"""
+"""Lexical enrichment for English and Chinese memory and query text."""
 
 import re
-import logging
-from typing import List, Set, Tuple, Optional
 from collections import Counter
+from collections.abc import Mapping
 
-logger = logging.getLogger(__name__)
+from .entity_extraction import cjk_content_segments, extract_entities, strip_turn_wrappers
+
+_ASCII_WORD = re.compile(r"\b[a-zA-Z]+\b", re.ASCII)
+_ENGLISH_TURN_NOISE = {
+    "image", "caption", "search", "thanks", "thank", "wow", "yeah", "yep", "nope", "maybe",
+    "please", "sorry", "hello", "hi", "hey", "bye", "goodbye", "okay", "ok", "oh", "ah",
+    "hmm", "um", "uh", "sounds", "glad", "haha", "yours", "mine", "hers", "theirs",
+    "yes", "no", "good", "great", "nice", "sure", "well", "awesome", "congrats", "welcome",
+}
+_ENGLISH_MONTH = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|"
+    r"October|November|December)\b", re.IGNORECASE,
+)
+_CHINESE_DATE = re.compile(
+    r"\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|\d{1,2}月(?:\d{1,2}日)?|"
+    r"\d{1,2}日|上周|上个月|去年|昨天|今天|明天"
+)
+
+
+def _metadata_terms(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
 
 class KeywordEnricher:
-    """Extract keywords and enrich content for better embeddings."""
+    """Extract lexical evidence before indexing content or querying."""
 
-    def __init__(self):
-        """Initialize keyword enricher."""
-        self.stop_words = {
+    def __init__(self) -> None:
+        self.stop_words = _ENGLISH_TURN_NOISE | {
             'the', 'a', 'an', 'is', 'was', 'are', 'were', 'been', 'be', 'have', 'has', 'had',
             'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must',
             'can', 'shall', 'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'as',
             'but', 'or', 'and', 'if', 'so', 'yet', 'it', 'this', 'that', 'these', 'those',
             'i', 'you', 'he', 'she', 'we', 'they', 'me', 'him', 'her', 'us', 'them',
-            'my', 'your', 'his', 'her', 'its', 'our', 'their', 'what', 'which', 'who',
+            'my', 'your', 'his', 'its', 'our', 'their', 'what', 'which', 'who',
             'when', 'where', 'why', 'how', 'all', 'each', 'every', 'both', 'few', 'more',
             'most', 'other', 'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same',
             'than', 'too', 'very', 'just', 'about', 'into', 'through', 'during', 'before',
             'after', 'above', 'below', 'between', 'under', 'again', 'further', 'then', 'once'
         }
 
-    def extract_keywords(self, text: str, max_keywords: int = 15) -> List[str]:
-        """
-        Extract important keywords from text.
-
-        Args:
-            text: Input text
-            max_keywords: Maximum number of keywords to extract
-
-        Returns:
-            List of extracted keywords
-        """
-        if not text:
+    def extract_keywords(self, text: str, max_keywords: int = 15) -> list[str]:
+        if max_keywords <= 0:
             return []
+        names = extract_entities(text, max_entities=5)
+        text = strip_turn_wrappers(text)
+        dates = [
+            *re.findall(r"\b(?:19|20)\d{2}\b", text)[:2],
+            *_ENGLISH_MONTH.findall(text)[:2],
+            *re.findall(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b", text)[:2],
+            *re.findall(r"\b\d{1,2}:\d{2}(?:\s*[apAP][mM])?\b", text)[:2],
+            *_CHINESE_DATE.findall(text)[:3],
+        ]
+        words = Counter(
+            word for word in _ASCII_WORD.findall(text.lower())
+            if len(word) > 2 and word not in self.stop_words
+        )
+        chinese = Counter(cjk_content_segments(text))
+        bigrams = self._bigrams(text, 5)
+        preferred = [*names, *dates, *(term for term, _ in chinese.most_common(4))]
+        if chinese:
+            preferred.extend(term for term in bigrams if "_" not in term)
+        terms = [
+            *preferred,
+            *(word for word, _ in words.most_common(20)),
+            *bigrams[:3],
+        ]
+        return list(dict.fromkeys(term.casefold() for term in terms))[:max_keywords]
 
-        keywords = []
-        text_lower = text.lower()
-
-        names = re.findall(r'(?<![.!?]\s)\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b', text)
-        for name in names[:5]:
-            name_lower = name.lower()
-            if name_lower not in self.stop_words:
-                keywords.append(name_lower)
-
-        years = re.findall(r'\b(19|20)\d{2}\b', text)
-        keywords.extend(years[:2])
-
-        months = re.findall(r'\b(January|February|March|April|May|June|July|August|September|October|November|December)\b', text, re.IGNORECASE)
-        keywords.extend([m.lower() for m in months[:2]])
-
-        dates = re.findall(r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b', text)
-        keywords.extend(dates[:2])
-
-        times = re.findall(r'\b\d{1,2}:\d{2}(?:\s*[apAP][mM])?\b', text)
-        keywords.extend(times[:2])
-
-        words = re.findall(r'\b[a-zA-Z]+\b', text_lower)
-
-        content_words = [w for w in words if len(w) > 2 and w not in self.stop_words]
-
-        word_freq = Counter(content_words)
-
-        for word, _ in word_freq.most_common(20):
-            if word not in keywords and len(keywords) < max_keywords:
-                keywords.append(word)
-
-        bigrams = self.extract_bigrams(text_lower)
-        for bigram in bigrams[:3]:
-            if len(keywords) < max_keywords:
-                keywords.append(bigram)
-
-        seen = set()
-        unique_keywords = []
-        for kw in keywords:
-            kw_lower = kw.lower()
-            if kw_lower not in seen:
-                seen.add(kw_lower)
-                unique_keywords.append(kw_lower)
-
-        return unique_keywords[:max_keywords]
-
-    def extract_bigrams(self, text: str, top_n: int = 5) -> List[str]:
-        """
-        Extract important two-word phrases.
-
-        Args:
-            text: Input text
-            top_n: Number of bigrams to return
-
-        Returns:
-            List of bigrams (connected with underscore)
-        """
-        words = re.findall(r'\b[a-z]+\b', text.lower())
-        bigrams = []
-
-        for i in range(len(words) - 1):
-            if (words[i] not in self.stop_words and
-                words[i+1] not in self.stop_words and
-                len(words[i]) > 2 and len(words[i+1]) > 2):
-                bigrams.append(f"{words[i]}_{words[i+1]}")
-
-        if not bigrams:
+    def _bigrams(self, clean: str, top_n: int) -> list[str]:
+        if top_n <= 0:
             return []
+        words = _ASCII_WORD.findall(clean.lower())
+        english = Counter(
+            f"{left}_{right}" for left, right in zip(words, words[1:], strict=False)
+            if len(left) > 2 and len(right) > 2
+            and left not in self.stop_words and right not in self.stop_words
+        )
+        chinese = Counter(
+            term[i:i + 2] for term in cjk_content_segments(clean)
+            for i in range(len(term) - 1)
+        )
+        if not english or not chinese or top_n == 1:
+            return [word for word, _ in (chinese + english).most_common(top_n)]
+        chinese_terms = chinese.most_common(max(top_n // 2, top_n - len(english)))
+        english_terms = english.most_common(top_n - len(chinese_terms))
+        return [word for word, _ in (*english_terms, *chinese_terms)]
 
-        bigram_freq = Counter(bigrams)
-        return [bg for bg, _ in bigram_freq.most_common(top_n)]
+    def extract_bigrams(self, text: str, top_n: int = 5) -> list[str]:
+        return self._bigrams(strip_turn_wrappers(text), top_n)
 
-    def enrich_content(self, content: str, metadata: Optional[dict] = None) -> str:
-        """
-        Enrich content with extracted keywords for better embedding.
-
-        Args:
-            content: Original content
-            metadata: Optional metadata with pre-extracted information
-
-        Returns:
-            Enriched content string
-        """
+    def enrich_content(self, content: str, metadata: Mapping[str, object] | None = None) -> str:
         if not content:
             return content
 
         keywords = self.extract_keywords(content)
-
         if metadata:
-            if 'entities' in metadata and metadata['entities']:
-                for entity in metadata.get('entities', [])[:5]:
-                    entity_lower = str(entity).lower()
-                    if entity_lower not in keywords and entity_lower not in self.stop_words:
-                        keywords.append(entity_lower)
+            entities = _metadata_terms(metadata.get("entities"))[:5]
+            facts = _metadata_terms(metadata.get("semantic_facts"))[:3]
+            speaker = metadata.get("speaker")
+            topic = metadata.get("topic")
+            if isinstance(topic, str):
+                entities.extend(word for word in topic.split() if len(word) > 2)
+            if isinstance(speaker, str) and speaker:
+                entities.append(speaker)
+            for fact in facts:
+                entities.extend(fact.split()[:2])
+            keywords.extend(
+                value for term in entities if (value := term.casefold()) not in self.stop_words
+            )
 
-            if 'topic' in metadata and metadata['topic']:
-                topic_words = str(metadata['topic']).lower().split()
-                for word in topic_words:
-                    if word not in self.stop_words and word not in keywords and len(word) > 2:
-                        keywords.append(word)
-
-            if 'speaker' in metadata and metadata['speaker']:
-                speaker = str(metadata['speaker']).lower()
-                if speaker not in keywords and speaker not in self.stop_words:
-                    keywords.append(speaker)
-
-            if 'semantic_facts' in metadata and metadata['semantic_facts']:
-                for fact in metadata.get('semantic_facts', [])[:3]:
-                    fact_words = str(fact).lower().split()
-                    for word in fact_words[:2]:
-                        if word not in self.stop_words and word not in keywords and len(word) > 2:
-                            keywords.append(word)
-
-        if keywords:
-            keyword_str = ' '.join(keywords[:15])
-            enriched = f"{content} [KEYWORDS: {keyword_str}]"
-        else:
-            enriched = content
-
-        return enriched
+        terms = list(dict.fromkeys(keywords))[:15]
+        return f"{content} [KEYWORDS: {' '.join(terms)}]" if terms else content
 
     def enrich_query(self, query: str) -> str:
-        """
-        Enrich a query with extracted keywords for better search.
-
-        Args:
-            query: Original query
-
-        Returns:
-            Enriched query string
-        """
-        if not query:
-            return query
-
         keywords = self.extract_keywords(query, max_keywords=10)
+        return f"{query} {' '.join(keywords[:8])}" if keywords else query
 
-        query_lower = query.lower()
-        question_type = None
-        for qw in ['who', 'what', 'where', 'when', 'why', 'how', 'which']:
-            if query_lower.startswith(qw):
-                question_type = qw
-                break
 
-        entities = re.findall(r'\b[A-Z][a-z]+\b', query)
-        entities = [e.lower() for e in entities if e.lower() not in self.stop_words]
-
-        enriched_parts = [query]
-
-        if keywords:
-            important_keywords = []
-
-            for entity in entities:
-                if entity in keywords:
-                    important_keywords.append(entity)
-
-            for kw in keywords:
-                if kw not in important_keywords:
-                    important_keywords.append(kw)
-
-            if important_keywords:
-                enriched_parts.append(' '.join(important_keywords[:8]))
-
-        return ' '.join(enriched_parts)
-
-def test_enrichment():
+def test_enrichment() -> None:
     """Test the keyword enrichment functionality."""
     enricher = KeywordEnricher()
 

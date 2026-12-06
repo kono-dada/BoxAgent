@@ -1,6 +1,6 @@
 const { spawn } = require('node:child_process');
 
-function run(executable, args, { env = process.env, cwd, signal, timeout = 120000, progress = () => {}, input, killAfter = 2000 } = {}) {
+function run(executable, args, { env = process.env, cwd, signal, timeout = 120000, progress = () => {}, input, killAfter = 2000, acceptedExitCodes = [0] } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { cwd, env, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], signal });
     if (child.stdin) { child.stdin.on('error', () => {}); child.stdin.end(input); }
@@ -28,7 +28,7 @@ function run(executable, args, { env = process.env, cwd, signal, timeout = 12000
     });
     child.on('close', code => {
       signal?.removeEventListener('abort', stop);
-      finish(signal?.aborted ? Error('cancelled') : failure || (code === 0 ? null : Error('component_process_failed')));
+      finish(signal?.aborted ? Error('cancelled') : failure || (acceptedExitCodes.includes(code) ? null : Error('component_process_failed')));
     });
   });
 }

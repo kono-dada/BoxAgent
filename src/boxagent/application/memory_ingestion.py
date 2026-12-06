@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TypedDict
 
@@ -26,12 +27,14 @@ class MemoryIngestionCoordinator:
         self, conversation_store: SessionStore, job_store: MemoryJobStore, *,
         service: MemoryService, max_attempts: int = 3, retry_base_seconds: float = 1.0,
         log: MemoryLog | None = None,
+        on_admitted: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.conversation_store = conversation_store
         self.job_store = job_store
         self._service = service
         self.max_attempts = max_attempts
         self.retry_base_seconds = retry_base_seconds
+        self._on_admitted = on_admitted
         self.log = log or (lambda *_args, **_kwargs: None)
         self.tasks: set[asyncio.Task[None]] = set()
         self.active_job_ids: set[str] = set()
@@ -120,6 +123,10 @@ class MemoryIngestionCoordinator:
                         error=type(exc).__name__,
                     )
                     continue
+                if result["admitted"] > 0 and self._on_admitted is not None:
+                    # Persist the consolidation receipt before marking delivery done.
+                    # A restart can replay this job if it stops between those writes.
+                    await self._on_admitted(running.session_id)
                 terminal = replace(
                     running,
                     status="skipped" if result["observation_count"] == 0 else "completed",
@@ -139,7 +146,7 @@ class MemoryIngestionCoordinator:
         if target is None or not target.content:
             return self._empty_counts()
         result = await self._service.observe_user_message(
-            redact_memory_source(target.content),
+            target.content,
             session_id=job.session_id,
             interaction_id=job.interaction_id,
             source_event_id=target.event_id,

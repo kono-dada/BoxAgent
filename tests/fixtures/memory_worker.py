@@ -28,7 +28,7 @@ for line in sys.stdin:
         memories.append(item)
         result = {"created": [item], "memory_count": len(memories)}
     elif operation == "query":
-        result = {"evidence": "fixture evidence", "memories": memories[:request["top_k"]],
+        result = {"evidence": "fixture evidence", "memories": memories[:request.get("top_k")],
                   "trace": {"controller": "fixture", "mode": request.get("mode", "deep")}}
     elif operation == "inspect":
         nodes = [{"id": item["id"], "type": "EVENT", "content": item["content"],

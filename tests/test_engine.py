@@ -104,6 +104,9 @@ class FakeApplication:
     async def memory_snapshot(self, **arguments):
         return {"arguments": arguments, "nodes": [], "edges": []}
 
+    def memory_activation(self):
+        return {"activation_id": "mact_fixture", "query": "test", "nodes": [], "edges": []}
+
     async def context_snapshot(self, session_id=""):
         # Large enough to exceed asyncio's default 64 KiB stream line limit.
         return {"status": "ready", "session_id": session_id,
@@ -238,6 +241,22 @@ class EngineBoundaryTests(unittest.IsolatedAsyncioTestCase):
             "receipt": "submitted"})
         self.assertTrue(listed[0]["pending"])
         self.assertEqual(acknowledged["status"], "delivered")
+
+    async def test_memory_activation_rpc_and_event_broadcast(self):
+        latest = await self.client.request("memory_activation")
+        self.assertEqual(latest["activation_id"], "mact_fixture")
+        self.application.publish({
+            "type": "memory.activation",
+            "occurred_at": 1.0,
+            "activation": {"activation_id": "mact_live", "nodes": [], "edges": []},
+        })
+        for _ in range(40):
+            if any(ev.get("type") == "memory.activation" for ev in self.events):
+                break
+            await asyncio.sleep(0.02)
+        matched = [ev for ev in self.events if ev.get("type") == "memory.activation"]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["activation"]["activation_id"], "mact_live")
 
     async def test_unknown_command_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "未知 Engine 方法"):

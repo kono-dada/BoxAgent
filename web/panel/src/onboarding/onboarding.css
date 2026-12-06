@@ -167,6 +167,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .setup-shell[data-step='providers'] .setup-intro { margin-bottom: 18px; }
 .setup-shell[data-step='providers'] form { gap: 12px; }
+.setup-shell[data-step='providers'] .setup-billing { margin: -6px 0 0; }
 .setup-shell[data-step='providers'] .setup-provider-links { margin-top: 10px; }
 .setup-shell[data-step='providers'] .setup-security { margin-top: 8px; }
 .setup-primary {
@@ -229,6 +230,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .setup-feature-card.is-ready .setup-feature-status { color: var(--setup-signal); }
 .setup-storage-note { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--setup-tertiary); font-size: 10px; line-height: 1.6; margin: 10px 0; }
 .setup-storage-note svg { flex-shrink: 0; }
+.setup-embedding-option { cursor: pointer; }
+.setup-embedding-option input { flex-shrink: 0; margin: 0; accent-color: var(--setup-accent); }
 .setup-progress { margin-top: 14px; padding: 16px; border: 1px solid rgb(95 148 255 / .24); border-radius: 16px; background: linear-gradient(135deg, rgb(95 148 255 / .09), rgb(255 255 255 / .025)); text-align: left; }
 .setup-shell[data-step='components'] .setup-progress { margin-top: 0; }
 .setup-progress-heading { display: flex; align-items: center; gap: 10px; }

@@ -1,5 +1,6 @@
 """Read environment configuration only at the composition boundary."""
 
+import math
 import os
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import Self
 
 from boxagent.core.paths import RESOURCE_ROOT as ROOT
+from boxagent.infrastructure.memory.system_one import ARK_BASE_URL
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,9 @@ class Settings:
     perception_model: Path
     soul_file: Path
     engine_watch: bool
+    memory_session_consolidation_enabled: bool = True
+    memory_consolidation_idle_seconds: float = 60.0
+    memory_consolidation_min_turns: int = 6
     intent_reference_enabled: bool = True
     qwen_websocket_proxy: str = "auto"
     aoq_output_device: str = ""
@@ -126,6 +131,14 @@ def read_positive_int(name: str, default: int) -> int:
     return value
 
 
+def read_positive_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    value = float(raw) if raw is not None else default
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} 必须为正有限数")
+    return value
+
+
 def read_renamed_setting(current: str, legacy: str, default: str | Path) -> str:
     """Read the canonical setting while accepting one migration alias."""
     return os.environ.get(current, os.environ.get(legacy, str(default)))
@@ -144,7 +157,7 @@ def resolve_jev_mem_cache(data_dir: str | Path) -> Path:
     return legacy if legacy.exists() and not current.exists() else current
 
 
-DECISION_PROVIDERS = ("auto", "aliyun", "typesafe")
+DECISION_PROVIDERS = ("auto", "aliyun", "typesafe", "volcengine")
 
 
 def resolve_decision_model(
@@ -154,6 +167,7 @@ def resolve_decision_model(
     workspace_id: str,
     region: str,
     typesafe_key: str,
+    ark_key: str = "",
 ) -> tuple[str, str, str, str]:
     """Choose the System One decision service shared by memory and intent.
 
@@ -164,14 +178,17 @@ def resolve_decision_model(
     """
     provider = (provider or "auto").strip().lower()
     if provider not in DECISION_PROVIDERS:
-        raise ValueError("BOXAGENT_DECISION_PROVIDER 只支持 auto、aliyun 或 typesafe")
+        raise ValueError("BOXAGENT_DECISION_PROVIDER 只支持 auto、aliyun、typesafe 或 volcengine")
     if provider == "auto":
         provider = "aliyun" if dashscope_key and workspace_id else "typesafe"
+    if provider == "volcengine":
+        return (provider, ark_key, ARK_BASE_URL,
+                read_optional_setting("BOXAGENT_ARK_MODEL") or "doubao-seed-2-1-lite-260915")
     if provider == "aliyun":
         base_url = (f"https://{workspace_id}.{region}.maas.aliyuncs.com/compatible-mode"
                     if workspace_id else "")
         return (provider, dashscope_key, base_url,
-                read_optional_setting("BOXAGENT_DECISION_MODEL") or "decision-model-preview")
+                read_optional_setting("BOXAGENT_DECISION_MODEL") or "decision-model")
     return (provider, typesafe_key,
             read_optional_setting("TYPESAFE_BASE_URL") or "https://api.typesafe.ai",
             read_optional_setting("TYPESAFE_DEFAULT_MODEL") or "jev-latest")
@@ -194,7 +211,8 @@ def load_settings(*, log_dir: str | Path | None = None) -> Settings:
     decision = resolve_decision_model(
         provider=read_optional_setting("BOXAGENT_DECISION_PROVIDER"),
         dashscope_key=qwen_api_key, workspace_id=qwen_workspace_id,
-        region=qwen_region, typesafe_key=typesafe_api_key)
+        region=qwen_region, typesafe_key=typesafe_api_key,
+        ark_key=read_optional_secret("ARK_API_KEY"))
     return Settings(
         root=ROOT,
         data_dir=data,
@@ -234,6 +252,12 @@ def load_settings(*, log_dir: str | Path | None = None) -> Settings:
         deepseek_model=os.environ.get("BOXAGENT_DEEPSEEK_MODEL", "deepseek-flash"),
         deepseek_base_url=os.environ.get("BOXAGENT_DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         deepseek_api_key=read_optional_secret("DEEPSEEK_API_KEY"),
+        memory_session_consolidation_enabled=read_bool(
+            "BOXAGENT_MEMORY_SESSION_CONSOLIDATION", True),
+        memory_consolidation_idle_seconds=read_positive_float(
+            "BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS", 60.0),
+        memory_consolidation_min_turns=read_positive_int(
+            "BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS", 6),
         web_search_enabled=read_bool("BOXAGENT_WEB_SEARCH_ENABLED", True),
         jev_mem_python=Path(
             read_renamed_setting(

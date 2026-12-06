@@ -41,6 +41,7 @@ from boxagent.domain.interaction.service import (
     VoiceFactoryOptions,
     VoiceTool,
 )
+from boxagent.domain.memory.activation import MemoryActivation
 from boxagent.domain.memory.contracts import MemoryBackend
 from boxagent.domain.notification import NotificationOutbox
 from boxagent.domain.proactivity.lol import LolCompanionPolicy, LolMoment
@@ -392,6 +393,13 @@ def create_application(
         app_settings.runs_dir,
         fallback_roots=(app_settings.data_dir / "sessions", app_settings.data_dir / "tasks",
                         app_settings.log_dir / "tasks"))
+    def publish_activation(activation: MemoryActivation) -> None:
+        publish({
+            "type": "memory.activation",
+            "occurred_at": activation["occurred_at"],
+            "activation": activation,
+        })
+
     memory = create_memory_module(
         app_settings=app_settings,
         conversation_store=conversation_store,
@@ -400,6 +408,7 @@ def create_application(
         provider=selected.provider,
         log=memory_log,
         backend_override=memory_backend,
+        on_activation=publish_activation,
     )
     checkpoint_coordinator = ContextCheckpointCoordinator(
         conversation_store,

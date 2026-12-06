@@ -9,12 +9,12 @@
 打开 DMG 后，按窗口中箭头把左侧 `BoxAgent.app` 拖到右侧 Applications；复制完成后从“应用程序”打开 BoxAgent。
 拖拽复制本身不会自动启动应用。Onboarding 依次显示欢迎、模型服务、本地组件、权限、微信和就绪摘要。
 
-- 填写自己的 DashScope API Key 和该 Key 对应的百炼业务空间 ID。默认记忆决策复用这组配置。
-- DeepSeek API Key 用于桌面任务，首版必填。两组 Key 保存后执行受限鉴权验证，错误时保留配置并提示重试。
+- 填写自己的 DashScope API Key 和该 Key 对应的百炼业务空间 ID。默认记忆决策复用这组配置，使用按输入 Token 计费的 `decision-model`。
+- DeepSeek API Key 用于桌面任务，首版必填。保存后分别验证千问语音、长期记忆决策和 DeepSeek。决策验证只发送固定合成文本，错误时保留配置并提示修复或重试。
 - 首次准备 core、Jev-Mem、MLX 环境及记忆/视觉模型。环境依赖来自随包 wheel，模型准备需要网络。建议预留至少 6 GB。
 - 麦克风、辅助功能、屏幕录制按实际用途授权。可以先用文字；摄像头在首次开启时单独授权。
 - 微信是可选项。要启用时，在微信页准备固定版本的副本、扫码、检查读取与监听，再开启来信提醒。如何口述代回和核对发送结果见 [微信使用说明](wechat-onboarding.md#接入后怎么用)。
-- 只有 core、Engine、Qwen、DeepSeek、真实 Jev-Mem 和默认视觉组件通过最终检查后才记录首次完成。
+- 只有 core、Engine、Qwen、百炼决策、DeepSeek、本地 Jev-Mem 和默认视觉组件通过最终检查后才记录首次完成。
 
 桌面任务还需要官方 Codex、同版本 `codex-code-mode-host` 以及 Computer Use。当前安装包不重新分发这些官方组件；引导提供官方发布页和组件目录选择。选择 Codex 时指定含两个可执行文件的目录；选择 Computer Use 时指定外层 `Codex Computer Use.app`。如果官方组件尚未安装，文字聊天仍可使用，桌面执行能力显示受限。这不等于完整桌面任务已验收。
 

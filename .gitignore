@@ -59,3 +59,7 @@ experiments/performance/**/*
 !experiments/performance/**/measurements.json
 !experiments/performance/**/panel-tests.log
 !experiments/performance/**/vrm-tests.log
+
+# Benchmark checkpoints and caches stay local even under measurement directories.
+experiments/**/runs/
+experiments/**/.runtime/

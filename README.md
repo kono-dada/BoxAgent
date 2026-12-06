@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/57a0d029-2d58-42e5-9f1e-dfe7e535314e
 | 全双工语音 | 随时说话、自然插话；AOQ 优先提供回声消除与降噪，WebSocket 可降级使用 |
 | 后台 Computer Use | 对话不中断的情况下操作 macOS 应用，任务完成后主动通知 |
 | 统一会话上下文 | 文字、语音、Qwen 与任务 Runtime 共享同一个持久 Product Session |
-| 长期记忆 | Jev-Mem 自动判断值得保存的信息，支持画像、叙事记忆和主动召回 |
+| 长期记忆 | Jev-Mem 自动判断值得保存的信息，用本地 EmbeddingGemma 2 检索文字记忆，支持画像、叙事记忆和主动召回 |
 | Skill 系统 | 管理内置与用户 Skill，也可以从真实任务轨迹生成并安装 Skill 草稿 |
 | 桌宠与伙伴控制台 | Electron 统一管理 3D 桌宠、React 对话小窗、任务展示和伙伴控制台 |
 | 摄像头视频对话 | 聊天框一键开关摄像头；画面辅助同一条 Qwen 语音会话，独立深色视频小窗 |
@@ -76,7 +76,7 @@ flowchart LR
 
 ## 快速开始
 
-下面是日常源码开发的步骤。要从源码打开 Onboarding 并配置自己的微信，见 [微信源码接入](docs/wechat-onboarding.md#同事从仓库本地运行2026-11-20)。要测试独立 App 的 Onboarding 或自己构建 DMG，见 [macOS 安装与发包](docs/macos-distribution.md)。
+下面是日常源码开发的步骤。要从源码打开 Onboarding 并配置自己的微信，见 [微信源码接入](docs/wechat-onboarding.md#同事从仓库本地运行2026-11-20)。要测试独立 App 的 Onboarding 或自己构建 DMG，见 [macOS 安装与发包](docs/macos-distribution.md)。安装版在本地组件步骤准备 EmbeddingGemma 2，首次打开旧记忆库时会按原有节点重建索引。源码模式的模型准备命令见 [Jev-Mem Worker](docs/setup.md#jev-mem-worker)。
 
 ### 1. 准备环境
 
@@ -147,7 +147,7 @@ zsh scripts/set-key.zsh
 | Qwen Realtime | AOQ 提供全双工语音、回声消除与降噪；WebSocket 仅作诊断降级 | `DASHSCOPE_API_KEY`、`BOXAGENT_DASHSCOPE_WORKSPACE_ID` |
 | 桌面任务 | DeepSeek 负责规划，Codex Runtime 提供工具循环与 Computer Use | `DEEPSEEK_API_KEY`、`BOXAGENT_CODEX_BIN` |
 | 联网资料 | DeepSeek Search / Fetch，供聊天查攻略和阅读公开链接 | `DEEPSEEK_API_KEY`；`BOXAGENT_WEB_SEARCH_ENABLED=0` 可关闭，网关需支持独立工具 API |
-| 决策模型 / Jev-Mem | 默认阿里云 `decision-model-preview`，用于记忆准入/检索和当前 Query 的意图参考 | `BOXAGENT_DECISION_PROVIDER=auto`、DashScope Key / Workspace、`BOXAGENT_JEV_MEM_BACKEND=jev`；意图参考可用 `BOXAGENT_INTENT_REFERENCE=0` 关闭 |
+| 决策模型 / Jev-Mem | 默认阿里云 `decision-model`，按输入 Token 计费，用于记忆准入/检索和当前 Query 的意图参考 | `BOXAGENT_DECISION_PROVIDER=auto`、DashScope Key / Workspace、`BOXAGENT_JEV_MEM_BACKEND=jev`；火山方舟可选 `BOXAGENT_DECISION_PROVIDER=volcengine` 与 `ARK_API_KEY`；意图参考可用 `BOXAGENT_INTENT_REFERENCE=0` 关闭 |
 | 本地屏幕总结 | 启动时关闭，可从控制台设置开启；开启后默认每 15 秒检查前台窗口 | `./scripts/download-qwen-mlx.zsh`、`--context-interval`（正数可在启动时开启） |
 | 人格 | 优先读取本地私有人格，否则使用内置默认人格 | `BOXAGENT_SOUL_FILE` |
 | 用户 Skill | 默认保存在本地运行目录并热同步 Runtime | `BOXAGENT_SKILLS_DIR` |

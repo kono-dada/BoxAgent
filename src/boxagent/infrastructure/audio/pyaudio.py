@@ -1,10 +1,16 @@
 """PyAudio device adapter used by realtime voice providers."""
 
 import base64
+import contextlib
+import logging
 import threading
 from collections.abc import Callable, Mapping
 
 import pyaudio
+
+from boxagent.infrastructure.audio.input_selection import resolve_pyaudio_input_device
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class AudioIO:
@@ -28,17 +34,49 @@ class AudioIO:
         self.mic: pyaudio.Stream | None = None
         self.speaker: pyaudio.Stream | None = None
         self.playback = playback
+        self.input_device_name: str | None = None
+        self.avoided_bluetooth_input = False
         try:
             if microphone:
-                self.mic = self.audio.open(format=pyaudio.paInt16, channels=1,
-                                           rate=microphone_rate,
-                                           input=True, frames_per_buffer=1600)
+                self.mic = self._open_microphone(microphone_rate)
             self.speaker = self.audio.open(format=pyaudio.paInt16, channels=1,
                 rate=playback_rate,
                 output=True, frames_per_buffer=1200, stream_callback=self.callback)
         except Exception:
             self.close()
             raise
+
+    def _open_microphone(self, microphone_rate: int) -> pyaudio.Stream:
+        input_index, decision = resolve_pyaudio_input_device(self.audio)
+        if input_index is not None and decision.avoided_bluetooth and decision.device is not None:
+            try:
+                stream = self.audio.open(
+                    format=pyaudio.paInt16,
+                    channels=1,
+                    rate=microphone_rate,
+                    input=True,
+                    input_device_index=input_index,
+                    frames_per_buffer=1600,
+                )
+            except Exception as exc:
+                _LOGGER.warning(
+                    "打开非蓝牙麦克风 %s 失败，回退系统默认输入：%s",
+                    decision.device.name,
+                    exc,
+                )
+                self.input_device_name = None
+                self.avoided_bluetooth_input = False
+            else:
+                self.input_device_name = decision.device.name
+                self.avoided_bluetooth_input = True
+                return stream
+        return self.audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=microphone_rate,
+            input=True,
+            frames_per_buffer=1600,
+        )
 
     def callback(
         self, _input: bytes | None, frame_count: int, _time: Mapping[str, float], _status: int
@@ -103,7 +141,10 @@ class AudioIO:
         with self.device_lock:
             for stream in (self.mic, self.speaker):
                 if stream:
-                    stream.stop_stream()
-                    stream.close()
+                    with contextlib.suppress(Exception):
+                        stream.stop_stream()
+                    with contextlib.suppress(Exception):
+                        stream.close()
             self.mic = self.speaker = None
-            self.audio.terminate()
+            with contextlib.suppress(Exception):
+                self.audio.terminate()

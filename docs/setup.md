@@ -28,7 +28,7 @@ BoxAgent 的源码安装面向 Apple Silicon macOS。以下规范对应当前安
 
 保留已在使用的 `uv-cache`、记忆环境和运行组件路径，避免迁移破坏现有进程。虚拟环境的激活文件和命令入口含绝对路径；更换仓库位置后应重新安装，不能直接搬运环境。
 
-`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，系统显示名称与图标为 BoxAgent；独立控制台 `pnpm --dir web/panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份与 ad-hoc 签名，源运行时/图标不变则不重复构建，依赖文件不被改写。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
+`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，为与安装版（`com.boxagent.desktop`）隔离权限，源码运行包使用独立 Bundle ID `com.boxagent.desktop.dev`（显示名 `BoxAgent Dev`）；独立控制台 `pnpm --dir web/panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份，默认自动检测本机钥匙串的 `BoxAgent Local Dev` 证书签名（也可通过 `BOXAGENT_SIGN_IDENTITY` 指定），找不到时回退 ad-hoc 签名，源运行时/图标/签名不变则不重复构建，依赖文件不被改写。固定本地证书建法见 [macOS 本地开发包稳定签名指南](macos-local-signing.md)。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
 
 ## 桌宠宿主与语音
 
@@ -71,7 +71,7 @@ sh scripts/run-local.sh
 
 微信接入仍需要本机开发配置；此脚本不会自动解密首次向导保存的微信凭据。新同事首次接入和带向导源码运行的资源准备，见 [微信接入说明](wechat-onboarding.md#同事从仓库本地运行2026-11-20)。复用数据目录不代表已经启用微信。
 
-本地脚本启动后，通过菜单「BoxAgent → 设置与权限…」检查当前进程的麦克风、语音识别、屏幕录制和辅助功能状态。检查不会弹出授权请求；点击相应权限按钮才会申请。状态也写入 `<BOXAGENT_DATA_DIR>/logs/local-permissions.json`，不包含凭据或画面。系统设置中的同名条目不代表当前运行进程一定已有授权；录屏／辅助功能变更后可能需要退出，再执行同一个启动脚本。
+本地脚本启动后不再强制弹出阻塞式权限弹窗，你可按需使用，或通过菜单「BoxAgent → 设置与权限…」（`⌘ + ,`）打开「伙伴控制台 → 设置 → 语音与桌面」里的常驻「系统权限（macOS）」卡片检查并逐项申请麦克风、语音识别、屏幕录制和辅助功能权限。检查本身不会弹出授权请求；点击「前往授权」才会申请或跳转系统设置。状态也写入 `<BOXAGENT_DATA_DIR>/logs/local-permissions.json`，不包含凭据或画面。系统设置中的同名条目不代表当前运行进程一定已有授权；录屏／辅助功能变更后可能需要退出，再执行同一个启动脚本。
 
 源码 checkout 默认将 Agent 后端运行在独立 Engine 进程，并监视后端 Python 文件。
 后端变更会触发 Engine 重启，Electron 窗口和菜单栏保持不变。正在执行的任务、语音和
@@ -112,7 +112,7 @@ Codex App Server 调用 DeepSeek API；设为 `codex` 时，同一执行器通�
 
 脚本使用同一个启动入口，只检查 `DEEPSEEK_API_KEY` 是否存在；具体密钥由 Python 配置层读取并传给 App Server 子进程。可用 `BOXAGENT_DEEPSEEK_MODEL` 覆盖默认的 `deepseek-flash`，其他参数可直接追加在脚本后。双击 `启动桌宠.command` 与 Codex 项目运行按钮也调用同一入口。
 
-macOS 源码入口会准备 `.runtime/desktop/BoxAgent.app`，再通过 LaunchServices 启动，使系统权限归属 BoxAgent；不需要先制作 DMG。请使用 `./scripts/run-pet.sh`，不要绕过入口直接运行 App 内的二进制。由 IDE 直接拉起进程可能把权限责任归给 IDE；本机曾因此在 IDE 缺少语音识别用途声明时触发 TCC 强制终止。源码版与安装版目前均可能使用临时签名，构建更新后仍可能需要重新授权。麦克风用于语音，屏幕录制用于本地截图；电脑操作还依赖执行组件获得所需系统权限。产品内的自动／手动授权不是 macOS 权限开关。
+macOS 源码入口会准备 `.runtime/desktop/BoxAgent.app`，再通过 LaunchServices 启动，使系统权限归属 BoxAgent；不需要先制作 DMG。请使用 `./scripts/run-pet.sh`，不要绕过入口直接运行 App 内的二进制。由 IDE 直接拉起进程可能把权限责任归给 IDE；本机曾因此在 IDE 缺少语音识别用途声明时触发 TCC 强制终止。未配置固定证书的临时签名在构建更新后仍可能需要重新授权，开发者可按 [macOS 本地开发包稳定签名指南](macos-local-signing.md) 建一次 `BoxAgent Local Dev` 证书以实现只授权一次。麦克风用于语音，屏幕录制用于本地截图；电脑操作还依赖执行组件获得所需系统权限。产品内的自动／手动授权不是 macOS 权限开关。
 
 ## 本地窗口摘要
 
@@ -170,7 +170,7 @@ BOXAGENT_GAME_COMPANION=1 \
 
 普通麦克风会话在约 60 秒没有用户讲话后结束。已有语音播放时先等播完，再断开。用户开始讲话会取消空闲计时，停止讲话后重新计时。聊天小窗按自己的阅读时间和保留条件收起，见 [聊天与陪玩](desktop-displays.md#聊天与陪玩)。
 
-Mac 菜单栏的 BoxAgent 图标直接提供语音和陪玩操作，也可用 `⌃⌥空格` 切换语音。常驻语音唤醒默认关闭，可在菜单中开启「常驻语音唤醒」。唤醒监听需要持续占用麦克风，蓝牙耳机可能因此在闲置时保持通话模式。关闭常驻唤醒后，仍可在需要交流时通过菜单或快捷键使用耳机麦克风。
+Mac 菜单栏的 BoxAgent 图标直接提供语音和陪玩操作，也可用 `⌃⌥空格` 切换语音。常驻语音唤醒默认关闭，可在菜单中开启「常驻语音唤醒（coco）」。开启后，说 `coco` 即可唤醒。唤醒监听需要持续占用麦克风，蓝牙耳机可能因此在闲置时保持通话模式。关闭常驻唤醒后，仍可在需要交流时通过菜单或快捷键使用耳机麦克风。
 
 陪玩默认关闭。在桌面对话小窗底部点「LoL」或「鸣潮」，同一次操作会连接语音并切换陪玩对象。也可以在语音连接后说「进入英雄联盟陪玩模式」。开启后暂停一分钟空闲断线，关闭陪玩后恢复普通计时。麦克风仍可单独关闭，重启后需重新开启陪玩。
 
@@ -203,7 +203,21 @@ Mac 菜单栏的 BoxAgent 图标直接提供语音和陪玩操作，也可用 `�
 
 Jev-Mem 源码已经随 BoxAgent 固定在 `boxagent/infrastructure/memory/jev_mem/`，不再从 `.runtime/` 克隆或导入源码。独立解释器默认位于 `.runtime/jev-mem-venv/bin/python`，只负责隔离重型依赖；新安装的持久化目录为 `.runtime/pet/memory/jev-mem`。可分别用 `BOXAGENT_JEV_MEM_PYTHON` 和 `BOXAGENT_JEV_MEM_CACHE` 覆盖；已有 `.runtime/pet/memory/jev` 时会继续读取旧 Store，避免升级后看不到已有记忆。
 
-真实记忆后端使用 `BOXAGENT_JEV_MEM_BACKEND=jev`。`BOXAGENT_DECISION_PROVIDER=auto` 在配置 DashScope Key / Workspace 时优先阿里云百炼 `decision-model-preview`，否则选择 TypeSafe.ai；可显式设置 `aliyun` 或 `typesafe`，后者需要 `TYPESAFE_API_KEY`。记忆决策与回合前意图估计共用所选服务，分别使用 Worker。意图参考默认开启，最多等待 400 ms，`BOXAGENT_INTENT_REFERENCE=0` 仅关闭意图参考。mock System-One 只验证协议，不代表生产记忆质量。
+安装版 Onboarding 固定下载 `google/embeddinggemma-2` 的修订版 `f9972ac22e696a105c482202646979e33e4b5a1e`，默认仅保留文本权重（约 552 MB），在 Apple Silicon CPU 上生成 768 维向量。首次下载会临时占用完整模型所需的空间。勾选「保留完整模型权重」会保留约 1.45 GB 的检查点，供后续支持图像或音频检索时使用。当前记忆检索使用文本。已有 MiniLM 模型的安装会回到「本地组件」准备新版模型。
+
+源码模式可从仓库根目录使用同一准备入口。若自定义了 `BOXAGENT_DATA_DIR`，同时调整命令中的 `--data`。需要完整权重时，在命令前设置 `BOXAGENT_EMBEDDING_KEEP_MULTIMODAL=1`。
+
+```sh
+PYTHONPATH="$PWD/src" .runtime/jev-mem-venv/bin/python \
+  -m boxagent.entrypoints.startup_probe prepare-memory \
+  --data "$PWD/.runtime/pet" --model "$PWD/.runtime/pet/models/qwen3.5-0.8b-mlx"
+```
+
+运行时会读取该数据目录的 `models/embedding`，也可用 `BOXAGENT_EMBEDDING_MODEL` 指向另一个本地模型。旧索引和内存中的图节点向量会在首次加载时一起重建，原文、节点 ID、边及事实和主题的来源引用保留。准备好完整权重后可继续复用已经生成的文本索引。大型历史的首次加载可能较慢。
+
+真实记忆后端使用 `BOXAGENT_JEV_MEM_BACKEND=jev`。`BOXAGENT_DECISION_PROVIDER=auto` 在配置 DashScope Key / Workspace 时优先阿里云百炼 `decision-model`，否则选择 TypeSafe.ai；可显式设置 `aliyun` 或 `typesafe`，后者需要 `TYPESAFE_API_KEY`。记忆决策与回合前意图估计共用所选服务，分别使用 Worker。意图参考默认开启，最多等待 400 ms，`BOXAGENT_INTENT_REFERENCE=0` 仅关闭意图参考。mock System-One 只验证协议，不代表生产记忆质量。
+
+百炼预览版 `decision-model-preview` 于 2026 年 12 月 14 日停服。产品默认使用正式版，按输入 Token 计费，与语音共用 DashScope Key、Workspace 和地域。安装版 Onboarding 用一条合成文本单独验证决策权限。安装版已保存的预览版配置会迁移到正式版，源码运行若显式设置了预览版，请更新本地 `BOXAGENT_DECISION_MODEL`。
 
 Qwen 冷恢复默认在完成消息累计到 18000 字符时异步生成 Context Checkpoint，单次摘要输入
 上限为 32000 字符。可分别用 `BOXAGENT_QWEN_CHECKPOINT_TRIGGER_CHARS` 和
@@ -221,6 +235,8 @@ Final User Message 直接交给 Jev-Mem，不再调用 Codex 候选提取器，�
 自动写入由真实决策模型判断准入，包括“？”“可以”等短消息；不使用确认词表或字数规则代替判断。准入、类型或关系判断失败时，不回退到 MAGMA 原文写入；durable job 最多重试 3 次，耗尽后保留失败记录与原始会话历史。显式“记住”跳过准入筛选，但类型与关系仍需成功判断。生产 Worker 的 `auto` 与 `jev` 都需要决策模型密钥，缺少密钥会明确报错；模拟模式仅在显式选择 `mock` 时启用。
 
 User Profile 只应用成功的模型提案；模型缺少配置、请求失败或响应格式错误时不使用正则生成替代画像，已有投影保持不变。自动 job 重试时会复用已写入的同源记忆补做画像，避免重复插入节点；job 完成前也包含画像处理。历史已完成的任务不会自动重做，也不会删除已有节点。
+
+后台会话整合默认开启。会话静默满 60 秒、至少保存了 6 条原话且无待写入任务时，BoxAgent 会用已配置的 DeepSeek 模型从已保存的文字中提取事实与主题，相关请求按 DeepSeek 用量计费。缺少 DeepSeek Key 或抽取失败时，仍可写入和召回原话。用 `BOXAGENT_MEMORY_CONSOLIDATION_IDLE_SECONDS` 和 `BOXAGENT_MEMORY_CONSOLIDATION_MIN_TURNS` 调整门槛。设置 `BOXAGENT_MEMORY_SESSION_CONSOLIDATION=0` 可关闭后台写入，已有事实和主题仍可用于深度召回。设置 `BOXAGENT_JEV_USE_CLAIMS_CARDS=0` 可同时关闭后台抽取和结构化召回。
 
 启动桌宠后，从菜单栏星光图标或桌宠右键菜单打开「伙伴控制台…」，在长期记忆页查看图、列表和节点关系。React / Electron 页面通过本机 `engine.sock` 调用同一个 Worker 的脱敏、限量图快照，不直接读取 `graph.json`。删除使用精确节点 ID，并在控制台确认。旧 AppKit 记忆、Skill、角色管理窗口已移除。
 

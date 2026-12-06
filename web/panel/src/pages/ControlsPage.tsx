@@ -1,17 +1,118 @@
 import { t } from '../i18n';
 import { useEffect, useState } from 'react';
 import { Camera } from 'lucide-react';
-import type { AvatarSnapshot } from '../types';
+import type { AvatarSnapshot, LocalPermissionsState, SystemPermissionsSnapshot } from '../types';
 import { run, runtimeLabel, type PageProps } from '../hooks/useAction';
+
+type PermissionKey = keyof SystemPermissionsSnapshot;
+
+const PERMISSION_ROWS: { key: PermissionKey; label: string; description: string }[] = [
+  { key: 'microphone', label: '麦克风', description: '用于语音对话与常驻语音唤醒' },
+  { key: 'speech', label: '语音识别', description: '用于本机离线识别唤醒词' },
+  { key: 'screen', label: '屏幕录制', description: '用于屏幕总结与游戏陪玩' },
+  { key: 'accessibility', label: '辅助功能', description: '用于桌面任务操控' },
+];
+
+function isPermissionGranted(value: string | boolean): boolean {
+  return value === true || value === 'granted';
+}
+
+function permissionStatusLabel(value: string | boolean): string {
+  if (typeof value === 'boolean') return value ? t('已授权') : t('未授权');
+  if (value === 'granted') return t('已授权');
+  if (value === 'denied') return t('未授权');
+  if (value === 'restricted') return t('系统限制');
+  if (value === 'not-determined') return t('尚未申请');
+  if (value === 'unavailable') return t('不可用');
+  return t('未知');
+}
+
 export function Controls(props: PageProps<AvatarSnapshot & { unavailable?: string }>) {
   const { data, runtime, busy, act } = props;
   const [desktop, setDesktop] = useState<AvatarSnapshot>(data);
+  const [permState, setPermState] = useState<LocalPermissionsState | null>(null);
+  const [requestingPerm, setRequestingPerm] = useState<PermissionKey | 'refresh' | null>(null);
   useEffect(() => window.boxagent.onDesktop(setDesktop), []);
+  useEffect(() => {
+    let alive = true;
+    const loadPermissions = () => {
+      window.boxagent
+        .request<LocalPermissionsState>('desktop_permissions')
+        .then((next) => {
+          if (alive) setPermState(next);
+        })
+        .catch(() => {});
+    };
+    loadPermissions();
+    const stopPermissions = window.boxagent.onPermissions?.((next) => {
+      if (alive) setPermState(next);
+    });
+    window.addEventListener('focus', loadPermissions);
+    return () => {
+      alive = false;
+      stopPermissions?.();
+      window.removeEventListener('focus', loadPermissions);
+    };
+  }, []);
   const displayDisabled = busy || Boolean(data.unavailable) || !desktop.appearance_ready || desktop.switching;
   const displayTarget = desktop.selected_display_id ?? 'together';
   const missingDisplay = displayTarget !== 'together' && !desktop.displays?.some(display => display.id === displayTarget);
+  const perms = permState?.supported ? permState.permissions : undefined;
   return (
     <>
+      {perms && (
+        <section className="feature-card control-settings permissions-card">
+          <div>
+            <section>
+              <h2>{t('系统权限（macOS）')}</h2>
+              <p>{t('按需授权即可，不会阻断启动；录屏和辅助功能变更后可能需要退出重开。')}</p>
+            </section>
+            <button
+              className="button"
+              disabled={busy || requestingPerm !== null}
+              onClick={() => {
+                setRequestingPerm('refresh');
+                void act<LocalPermissionsState>('desktop_permissions')
+                  .then(setPermState)
+                  .catch(() => {})
+                  .finally(() => setRequestingPerm(null));
+              }}
+            >
+              {t('刷新状态')}
+            </button>
+          </div>
+          {PERMISSION_ROWS.map((row) => {
+            const rawValue = perms[row.key];
+            const granted = isPermissionGranted(rawValue);
+            return (
+              <div key={row.key}>
+                <section>
+                  <h2>{t(row.label)}</h2>
+                  <p>{t(row.description)}</p>
+                </section>
+                <div className="permission-actions">
+                  <span className={`permission-badge${granted ? ' is-granted' : ''}`}>
+                    {permissionStatusLabel(rawValue)}
+                  </span>
+                  <button
+                    className="button"
+                    disabled={busy || requestingPerm !== null}
+                    onClick={() => {
+                      setRequestingPerm(row.key);
+                      void act<LocalPermissionsState>('desktop_request_permission', { permission: row.key })
+                        .then(setPermState)
+                        .catch(() => {})
+                        .finally(() => setRequestingPerm(null));
+                    }}
+                  >
+                    {granted ? t('已授权') : t('前往授权')}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
       <section className="feature-card control-settings">
         <div>
           <section>

@@ -29,6 +29,7 @@
     "react-dom": "18.3.1",
     "react-markdown": "9.0.3",
     "remark-gfm": "4.0.1",
+    "three": "0.180.0",
     "vis-network": "9.1.9"
   }
 }

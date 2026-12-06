@@ -7,29 +7,34 @@ Noul outputs are probabilities of defined propositions, not graded importance.
 from typesafe_sdk import Choice, Noul
 
 
-def noul(instructions, yes, no):
+def noul(instructions: str, yes: str, no: str) -> Noul:
     return Noul(instructions=instructions, criteria={"true": yes, "false": no})
 
 
-def observation_questions():
+def observation_questions() -> dict[str, Choice | Noul]:
     """Admission and multi-label typing share state and can be evaluated together."""
-    return {**admission_questions(), **memory_type_questions()}
+    return {**admission_questions(), **recallable_evidence_questions(), **memory_type_questions()}
 
 
-def admission_questions():
+def admission_questions() -> dict[str, Noul]:
     return {
         "should_store": noul(
-            "Does `observation` contain a specific detail worth retaining for future conversation recall?",
-            "A fact, experience, plan, preference, procedure or unresolved need attributable to a participant.",
-            "Only a greeting, acknowledgement, generic pleasantry, or content with no recallable detail."),
+            "Does `observation` state a real detail about a participant that a personal assistant should remember in future sessions?",
+            "An asserted personal fact, relationship, recurring preference, standing instruction, specific experience, plan, or correction. "
+            "A request about how to address someone is a standing preference even when phrased as an imperative, such as '叫我小乔就好' or 'Call me Sam'. "
+            "Ordinary facts such as a pet's name, dietary restrictions, and routine preferences qualify without an explicit request to remember.",
+            "A greeting, agreement, standalone question, instruction limited to the current task, fleeting UI state, fictional scenario, "
+            "quoted text without endorsement, credential, or other text without a real fact to remember."),
         "future_utility": noul(
-            "Could a future question about a participant or their activities be answered using a concrete detail in `observation`?",
-            "Identifies at least one concrete detail useful to a plausible future recall question.",
-            "No specific detail would help answer a future recall question."),
+            "Can a personal assistant use a detail from `observation` after the current conversation, either to answer a later question or to personalize its behavior?",
+            "Retaining the detail would support recall of a real fact, event or plan, or would help honor a standing preference or correction. "
+            "A detail does not have to answer a future question if it changes how the assistant should interact.",
+            "The detail is useful only for completing the current request, or is unasserted, fictional, or without lasting context."),
         "importance": noul(
-            "Does `observation` describe a participant's meaningful life event, commitment, goal, relationship, constraint, or stable preference?",
-            "At least one of these personally meaningful details is stated; ordinary personal facts can qualify.",
-            "Only conversational filler or incidental wording, without any of these details."),
+            "Does `observation` supply at least one real, specific detail that is useful beyond this interaction, regardless of its emotional importance?",
+            "Includes ordinary facts, names, preferences, routines, relationships, events, plans and corrections. "
+            "For example, '我家狗叫豆豆' and '以后用公制' both qualify as specific details.",
+            "Only a one-off command, temporary conversational state, hypothetical example, quoted speech, or generic filler."),
         "novelty": noul(
             "Does `observation` add a fact absent from `recent_memories`, given the `exact_duplicate` flag?",
             "At least one new detail, correction or time-specific update; no exact duplicate. Novelty is relative to the supplied memories only.",
@@ -37,7 +42,8 @@ def admission_questions():
         "redundancy": noul(
             "Is all recallable information in `observation` already present in `recent_memories`, or is `exact_duplicate` true?",
             "An exact duplicate or a paraphrase with no new detail, correction or temporal update.",
-            "Adds any new detail or meaningful update; shared topic alone does not imply redundancy."),
+            "Adds any new detail or meaningful update; shared topic alone does not imply redundancy. "
+            "An empty `recent_memories` with `exact_duplicate` false provides no evidence of repetition."),
     }
 
 
@@ -60,6 +66,61 @@ def memory_type_questions():
             "Does `observation` express a participant's preference, aversion or habitual choice?",
             "An attributable like, dislike, preferred option or habitual choice.",
             "An isolated action alone, another person's unattributed preference, or no preference evidence."),
+    }
+
+
+def recallable_evidence_questions() -> dict[str, Choice | Noul]:
+    return {
+        "eligibility": Choice(
+            instructions="Classify `observation` for a personal assistant used across sessions. "
+                         "Choose what the person actually communicated. The language may be Chinese or English.",
+            criteria={
+                "remember": "The person states a real personal fact or relationship, lasting preference or "
+                            "how to address them, specific experience, upcoming plan or commitment, or corrects one. "
+                            "Ordinary names, routines, and pet details qualify. A request to use a name or style going forward qualifies.",
+                "discard": "No such real information. This is only a greeting, acknowledgement, question, "
+                           "one-off task command, fleeting status, quotation, role-play, hypothetical, or credential. "
+                           "A request to edit, translate or reformat a specific message is a one-off command.",
+            },
+        ),
+        "personal_fact": noul(
+            "Does `observation` assert a real personal fact or relationship about a participant?",
+            "Actual fact, identity, pet, relation, restriction, ongoing work or other personal circumstances. A short factual statement qualifies.",
+            "No factual assertion about a participant. Hypothetical, quoted, question, instruction or short-lived conversational state alone.",
+        ),
+        "standing_preference": noul(
+            "Does `observation` specify how a participant wants to be addressed, what they prefer, or how they regularly do things?",
+            "An actual chosen name, aversion, enduring instruction, recurring habit or correction. "
+            "Imperatives like 以后称呼我阿青 or Call me Jo count. A stated preference such as 'I prefer brief replies' also counts.",
+            "No lasting preference, address, habit or standing instruction. Editing this text or changing the current reply "
+            "is a one-time request unless the person says it applies generally or in the future.",
+        ),
+        "event_or_plan": noul(
+            "Does `observation` assert an actual past experience or a personal future plan or commitment?",
+            "Specific real event, appointment, project milestone, planned activity or update, even if time is relative.",
+            "An imagined scenario, standalone question, immediate instruction to the assistant, current interface status, or no actual experience or plan.",
+        ),
+        "current_only": noul(
+            "Is `observation` entirely conversational filler, a question, a one-time request, ephemeral state, quote or hypothetical "
+            "without any real claim or enduring preference about a participant?",
+            "Only a greeting or acknowledgement, a question, a current-task command, current interface status, quoted words, or fictional content.",
+            "Contains a real personal fact, enduring preference, experience, appointment, or plan, even alongside a request or acknowledgement.",
+        ),
+        "one_off_request": noul(
+            "Does `observation` only make a request for this turn or ask a standalone question, "
+            "without also asserting a personal fact or an ongoing preference?",
+            "A one-time request to edit, translate, shorten, reformat, send, or change a specific thing, "
+            "such as '把上一段翻译成英文' or 'Make the current reply shorter', or a standalone question.",
+            "A personal fact, experience, appointment, or ongoing preference, even phrased as a request, "
+            "such as how to address the user or what they want in future sessions.",
+        ),
+        "fiction_or_quote_only": noul(
+            "Are all apparent personal details in `observation` part of a hypothetical example, "
+            "role-play, fictional story, or text quoted for another task?",
+            "Names, preferences or experiences are only imagined or quoted. For example, 'Suppose my name is Fox; "
+            "write an introduction' and '假如我是医生，写一段台词' give no actual personal information.",
+            "The speaker asserts a real fact, preference, plan or correction, even if part of the turn is a quote or example.",
+        ),
     }
 
 

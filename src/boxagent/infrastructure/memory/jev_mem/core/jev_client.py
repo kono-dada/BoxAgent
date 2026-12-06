@@ -4,11 +4,16 @@ The outer retry loop owns Jev-Mem's call/deadline budget; SDK retries are disabl
 Protocol: https://docs.typesafe.ai/api
 """
 
+from __future__ import annotations
+
 from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
+from itertools import batched
 import hashlib
 import json
 import logging
@@ -18,12 +23,17 @@ from pathlib import Path
 import random
 import threading
 import time
-from typing import Dict
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from httpx2 import BaseTransport
 
 from typesafe_sdk import (
     Choice, ChoiceAnswer, Noul, RetryPolicy, TypeSafeClient,
     TypeSafeAPIConnectionError, TypeSafeAPIError, TypeSafeAPIResponseValidationError,
 )
+
+from boxagent.infrastructure.memory.system_one import ARK_BASE_URL, ARK_BETA_HEADER, TYPESAFE_BASE_URL
 
 from .jev_mem_config import JevMemConfig
 
@@ -34,39 +44,49 @@ class JevUnavailable(RuntimeError):
     pass
 
 
+class JevBudgetExhausted(JevUnavailable):
+    """The query reached its own time or call limit during a provider request."""
+
+
 @dataclass
 class CallBudget:
     maximum_calls: int
     deadline: float
     calls: int = 0
     cache_hits: int = 0
-    fallback_events: list = field(default_factory=list)
+    fallback_events: list[dict[str, str]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
-    def remaining_seconds(self):
+    def remaining_seconds(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
 
-    def consume(self):
-        if self.calls >= self.maximum_calls or self.remaining_seconds() <= 0:
-            raise JevUnavailable("budget_exhausted")
-        self.calls += 1
+    def consume(self) -> None:
+        with self._lock:
+            if self.calls >= self.maximum_calls or self.remaining_seconds() <= 0:
+                raise JevUnavailable("budget_exhausted")
+            self.calls += 1
+
+    def record_cache_hit(self) -> None:
+        with self._lock:
+            self.cache_hits += 1
 
 
 @dataclass(frozen=True)
 class ProbabilityResult:
     """Noul probabilities and complete Choice answers, never conflated."""
-    values: Dict[str, float]
+    values: dict[str, float]
     source: str
-    choices: Dict[str, ChoiceAnswer] = field(default_factory=dict)
+    choices: dict[str, ChoiceAnswer] = field(default_factory=dict)
     model: str = ""
-    usage: dict = field(default_factory=dict)
+    usage: dict[str, object] = field(default_factory=dict)
 
 
 class DecisionLog:
-    def __init__(self, path=""):
+    def __init__(self, path: str | Path = "") -> None:
         self.path = Path(path) if path else None
         self.lock = threading.Lock()
 
-    def emit(self, event, **values):
+    def emit(self, event: str, **values: object) -> None:
         record = {"project": "Jev-Mem", "event": event, **values}
         line = json.dumps(record, sort_keys=True, allow_nan=False)
         logger.info(line)
@@ -77,16 +97,53 @@ class DecisionLog:
                     stream.write(line + "\n")
 
 
+class MemoryTypeCache(Protocol):
+    """Optional shared store for the experiment's fixed Noul classification contract."""
+
+    def lookup(self, model: str, state_hash: str, contract: str) -> dict[str, float] | None: ...
+
+    def publish(self, model: str, state_hash: str, contract: str,
+                values: dict[str, float]) -> dict[str, float]: ...
+
+
+def content_filter_body(body: object) -> bool:
+    """Expose only the allowlisted provider error code, never arbitrary provider text."""
+    if isinstance(body, str):
+        if body.strip() == "DataInspectionFailed":
+            return True
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return False
+    if not isinstance(body, dict):
+        return False
+    error = body.get("error")
+    return body.get("code") == "DataInspectionFailed" or (
+        isinstance(error, dict) and error.get("code") == "DataInspectionFailed"
+    )
+
+
 class JevClient:
-    def __init__(self, config=None, api_key=None, transport=None, mock=None, audit=None):
+    def __init__(
+        self, config: JevMemConfig | None = None, api_key: str | None = None,
+        transport: BaseTransport | None = None,
+        mock: Callable[[str, object, Mapping[str, Noul | Choice]], Mapping[str, object]] | None = None,
+        audit: DecisionLog | None = None,
+    ) -> None:
         self.config = config or JevMemConfig.load()
         # CLI entry points load .env; the SDK owns Bearer authentication.
         # An explicit key takes precedence, including an empty key (fail closed).
         self.api_key = (api_key if api_key is not None else os.getenv("TYPESAFE_API_KEY", "")).strip()
+        endpoint = self.config.jev_base_url.rstrip("/")
+        self._ark = endpoint == ARK_BASE_URL
+        self.native_batch = self.config.batch_mode == "native" or (
+            self.config.batch_mode == "auto" and endpoint in (TYPESAFE_BASE_URL, ARK_BASE_URL)
+        )
         self.transport = transport
         self.mock = mock
         self.audit = audit or DecisionLog(self.config.audit_path)
-        self.cache = OrderedDict()
+        self.cache: OrderedDict[str, ProbabilityResult] = OrderedDict()
+        self.memory_type_cache: MemoryTypeCache | None = None
         self.lock = threading.Lock()
         self._retrieval_lock = threading.Lock()
         self._sdk = None
@@ -101,6 +158,7 @@ class JevClient:
                 self._sdk = TypeSafeClient(
                     api_key=self.api_key, model=self.config.jev_model,
                     base_url=self.config.jev_base_url, transport=self.transport,
+                    headers={ARK_BETA_HEADER: "true"} if self._ark else None,
                     retry=RetryPolicy(max_retries=0, timeout=None),
                 )
             return self._sdk
@@ -140,14 +198,19 @@ class JevClient:
     # Aliyun's System One rejects more than 16 questions per request.
     MAX_QUESTIONS_PER_CALL = 16
 
-    def evaluate(self, operation, state, questions, *, mock_values=None, budget=None):
+    def evaluate(
+        self, operation: str, state: str | list[object] | dict[str, object],
+        questions: Mapping[str, Noul | Choice], *, mock_values: Mapping[str, object] | None = None,
+        budget: CallBudget | None = None,
+    ) -> ProbabilityResult | None:
         """Split batches over the per-request question limit and merge results.
 
         Questions are independent, so splitting never changes an answer. All
-        chunks share one budget; any failed chunk fails the whole batch.
+        chunks share one budget. Traversal can keep complete decisions from
+        earlier chunks when the query reaches its own resource limit.
         """
         limit = self.MAX_QUESTIONS_PER_CALL
-        if len(questions) <= limit or self.config.jev_mock or \
+        if len(questions) <= limit or self.native_batch or self.config.jev_mock or \
                 self.config.decision_backend in ("laya", "laya-mlx"):
             return self._evaluate_once(operation, state, questions,
                                        mock_values=mock_values, budget=budget)
@@ -156,26 +219,45 @@ class JevClient:
             budget = CallBudget(chunks * (self.config.max_retries + 1),
                                 time.monotonic() + self.config.timeout_seconds
                                 * (self.config.max_retries + 1))
-        names = list(questions)
+        def score(names: tuple[str, ...]) -> ProbabilityResult | None | JevBudgetExhausted:
+            part = {name: questions[name] for name in names}
+            try:
+                return self._evaluate_once(operation, state, part, mock_values=mock_values,
+                                           budget=budget)
+            except JevBudgetExhausted as exc:
+                return exc
+
+        width = self.config.traversal_concurrency if operation in ("traversal", "relations") else 1
         values, choices, usage, sources = {}, {}, {}, set()
         model = ""
-        for start in range(0, len(names), limit):
-            part = {name: questions[name] for name in names[start:start + limit]}
-            result = self._evaluate_once(operation, state, part, mock_values=mock_values,
-                                         budget=budget)
-            if result is None:
-                return None
-            values.update(result.values)
-            choices.update(result.choices)
-            sources.add(result.source)
-            model = result.model or model
-            for key, value in (result.usage or {}).items():
-                if isinstance(value, (int, float)):
-                    usage[key] = usage.get(key, 0) + value
+        with ThreadPoolExecutor(max_workers=width) if width > 1 else nullcontext() as pool:
+            for wave in batched(batched(questions, limit), width):
+                exhausted = None
+                for result in (pool.map(score, wave) if pool else map(score, wave)):
+                    if isinstance(result, JevBudgetExhausted):
+                        exhausted = result
+                        continue
+                    if result is None:
+                        return None
+                    values.update(result.values)
+                    choices.update(result.choices)
+                    sources.add(result.source)
+                    model = result.model or model
+                    for key, value in (result.usage or {}).items():
+                        if isinstance(value, (int, float)):
+                            usage[key] = usage.get(key, 0) + value
+                if exhausted is not None:
+                    if operation != "traversal" or not values:
+                        raise exhausted
+                    break
         source = sources.pop() if len(sources) == 1 else "jev"
         return ProbabilityResult(values, source, choices, model, usage)
 
-    def _evaluate_once(self, operation, state, questions, *, mock_values=None, budget=None):
+    def _evaluate_once(
+        self, operation: str, state: str | list[object] | dict[str, object],
+        questions: Mapping[str, Noul | Choice], *, mock_values: Mapping[str, object] | None = None,
+        budget: CallBudget | None = None,
+    ) -> ProbabilityResult | None:
         """Ask a batch of independent typed questions against shared state.
 
         Returns None on configured fallback. Choice results retain their selected
@@ -198,8 +280,26 @@ class JevClient:
             if cached is not None:
                 self.cache.move_to_end(key)
                 cached = deepcopy(cached)
+        shared = (self.memory_type_cache if operation == "memory_type"
+                  and not self.config.jev_mock and self.config.decision_backend == "jev"
+                  and isinstance(state, dict) and state.keys() == {"observation"}
+                  and isinstance(state["observation"], str)
+                  and all(isinstance(q, Noul) for q in questions.values()) else None)
+        if shared is not None:
+            state_hash = hashlib.sha256(json.dumps(state, sort_keys=True, allow_nan=False,
+                                                  separators=(",", ":")).encode()).hexdigest()
+            contract = hashlib.sha256(json.dumps([self.config.jev_base_url, wire],
+                                                 sort_keys=True).encode()).hexdigest()
+            if cached is None:
+                saved = shared.lookup(model, state_hash, contract)
+                if saved is not None:
+                    if saved.keys() != questions.keys():
+                        raise ValueError("Invalid persisted memory_type keys")
+                    cached = ProbabilityResult({k: self._probability(v) for k, v in saved.items()},
+                                               "cache", model=model)
+                    self._cache_result(key, cached)
         if cached is not None:
-            budget.cache_hits += 1
+            budget.record_cache_hit()
             cached = replace(cached, source="cache", usage={})
             self._log(operation, cached)
             return cached
@@ -234,12 +334,12 @@ class JevClient:
                     raise JevUnavailable("deadline")
                 result = ProbabilityResult(values, "mock" if self.config.jev_mock else self.config.decision_backend,
                                            choices, raw.get("model", model), raw.get("usage", {}))
-                if self.config.cache_size:
-                    with self.lock:
-                        self.cache[key] = deepcopy(result)
-                        self.cache.move_to_end(key)
-                        while len(self.cache) > self.config.cache_size:
-                            self.cache.popitem(last=False)
+                if shared is not None:
+                    agreed = shared.publish(model, state_hash, contract, result.values)
+                    if agreed.keys() != questions.keys():
+                        raise ValueError("Invalid persisted memory_type keys")
+                    result = replace(result, values={k: self._probability(v) for k, v in agreed.items()})
+                self._cache_result(key, result)
                 self._log(operation, result)
                 return result
             except JevUnavailable as exc:
@@ -249,6 +349,9 @@ class JevClient:
                 error = "invalid_response"
             except TypeSafeAPIError as exc:
                 error = "http_" + str(exc.status)
+                if exc.status == 400 and (getattr(exc, "code", None) == "DataInspectionFailed"
+                                          or content_filter_body(exc.body)):
+                    error += ":DataInspectionFailed"
                 if exc.status not in (408, 429) and exc.status < 500:
                     break
                 retry_after = self._retry_after(exc.headers)
@@ -261,6 +364,14 @@ class JevClient:
                     break  # Do not sleep through the deadline or violate Retry-After.
                 time.sleep(delay)
         return self._failure(operation, error, budget)
+
+    def _cache_result(self, key: str, result: ProbabilityResult) -> None:
+        if self.config.cache_size:
+            with self.lock:
+                self.cache[key] = deepcopy(result)
+                self.cache.move_to_end(key)
+                while len(self.cache) > self.config.cache_size:
+                    self.cache.popitem(last=False)
 
     @staticmethod
     def _question_payload(questions):
@@ -300,8 +411,14 @@ class JevClient:
                 if set(probs) != set(question.criteria):
                     raise ValueError("Choice distribution must cover exactly the requested options")
                 probs = {k: cls._probability(v) for k, v in probs.items()}
-                if not math.isclose(sum(probs.values()), 1.0, abs_tol=1e-3):
-                    raise ValueError("Choice distribution must sum to one")
+                total = math.fsum(probs.values())
+                if not math.isclose(total, 1.0, abs_tol=1e-3):
+                    # Aliyun returns independently rounded hundredths. Only allow
+                    # discrepancies explainable by that rounding precision.
+                    rounded = all(round(value, 2) == value for value in probs.values())
+                    if not total or not rounded or abs(total - 1) > .005 * len(probs) + 1e-12:
+                        raise ValueError("Choice distribution must sum to one")
+                    probs = {key: value / total for key, value in probs.items()}
                 if probs[item["choice"]] + 1e-6 < max(probs.values()):
                     raise ValueError("Selected choice is not a highest-probability option")
                 choices[name] = ChoiceAnswer(choice=item["choice"], probabilities=probs,
@@ -335,5 +452,9 @@ class JevClient:
         self.audit.emit("jev_fallback" if self.config.fallback_to_magma else "jev_unavailable",
                         operation=operation, reason=reason)
         if not self.config.fallback_to_magma:
+            if reason in {"budget_exhausted", "deadline", "TypeSafeAPITimeoutError", "laya_deadline"} and (
+                budget.remaining_seconds() <= 0 or budget.calls >= budget.maximum_calls
+            ):
+                raise JevBudgetExhausted(operation + ": " + reason)
             raise JevUnavailable(operation + ": " + reason)
         return None

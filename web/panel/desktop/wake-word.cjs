@@ -2,6 +2,8 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
 
+const WAKE_PHRASE = "coco";
+
 function wakeReply(state, now = Date.now()) {
   const context = state.context_text?.trim().replace(/\s+/g, " ");
   const goal = state.task_goal?.trim().replace(/\s+/g, " ");
@@ -30,18 +32,12 @@ class WakeWord {
       this.sync(this.canListen);
     }
   }
-  setName(name) {
-    if (name === this.name) return;
-    this.name = name;
-    this.stopListening();
-    this.sync(this.canListen);
-  }
   sync(canListen) {
     this.canListen = canListen;
     if (!canListen) this.stopListening();
-    if (!this.enabled || !canListen || !this.name || this.listener || this.replying || this.retry) return;
+    if (!this.enabled || !canListen || this.listener || this.replying || this.retry) return;
     const helper = path.join(path.dirname(process.execPath), "BoxAgentWakeListener");
-    const child = this.spawnListener(helper, [this.name], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = this.spawnListener(helper, [WAKE_PHRASE], { stdio: ["ignore", "pipe", "pipe"] });
     this.listener = child;
     child.on('spawn', () => this.onDiagnostic({ event: 'listener.started', pid: child.pid }));
     let detected = false;
@@ -50,7 +46,14 @@ class WakeWord {
       diagnostic = (diagnostic + chunk).slice(-512);
     });
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line === "wake") detected = true;
+      if (line === "wake") {
+        detected = true;
+      } else if (line.startsWith("input:")) {
+        try {
+          const info = JSON.parse(line.slice("input:".length));
+          this.onDiagnostic({ event: "listener.input", ...info });
+        } catch { /* Malformed diagnostic lines must not disrupt wake detection. */ }
+      }
     });
     child.on("error", error => { diagnostic = error.message; });
     child.on("close", (code, signal) => {
@@ -91,4 +94,4 @@ class WakeWord {
   }
 }
 
-module.exports = { WakeWord, wakeReply };
+module.exports = { WAKE_PHRASE, WakeWord, wakeReply };

@@ -10,12 +10,14 @@ Handles memory construction from conversation data, including:
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 from collections import defaultdict
 from tqdm import tqdm
 
+from .entity_extraction import extract_entities
 from .trg_memory import TemporalResonanceGraphMemory, Link, LinkType
 from .graph_db import EventNode, SessionNode, NodeType, LinkSubType
 from .episode_segmenter import EpisodeSegmenter, Episode
@@ -126,7 +128,7 @@ class MemoryBuilder:
         self.session_event_map = {}
 
     def build(self, interaction: str, timestamp: datetime | None = None,
-              metadata: dict | None = None) -> EventNode | None:
+              metadata: dict[str, object] | None = None) -> EventNode | None:
         """Explicit Jev-Mem write path; returns the canonical EventNode or None.
 
         Optional admission -> typing -> bounded candidates -> relations -> insertion.
@@ -176,7 +178,10 @@ class MemoryBuilder:
                     "importance": 1.0, "novelty": 1.0, "redundancy": 0.0,
                 }
                 score = 1.0
-        entities = metadata.get("entities", self._simple_entity_extraction(interaction))
+        entities = (
+            metadata["entities"] if "entities" in metadata else
+            self._simple_entity_extraction(interaction, speaker=str(metadata.get("speaker") or ""))
+        )
         if not isinstance(entities, list) or any(not isinstance(e, str) for e in entities):
             raise ValueError("entities must be a list of strings")
         keywords = self.trg.keyword_enricher.extract_keywords(interaction)
@@ -188,9 +193,13 @@ class MemoryBuilder:
                         "memory_type": asdict(memory_type), "controller": "mock" if self.jev_config.jev_mock else self.jev_config.decision_backend}})
         node.attributes["temporal_references"] = self.temporal_parser.describe_references(interaction, timestamp)
         enriched = self.trg.keyword_enricher.enrich_content(interaction, metadata=node.attributes)
-        embedding = np.asarray(self.trg.encoder.encode(enriched)).reshape(-1)
+        encoder = self.trg.encoder
+        embedding = np.asarray(getattr(encoder, "encode_document", encoder.encode)(enriched)).reshape(-1)
         node.embedding_vector = embedding.tolist()
-        candidates = find_candidates(self.trg, node, self.jev_config.candidate_top_k)
+        candidates = find_candidates(
+            self.trg, node, self.jev_config.candidate_top_k,
+            speaker_aware_entity_gating=self.jev_config.speaker_aware_entity_gating,
+        )
         relations = self.write_policy.relations(node, candidates)
         if relations is None:
             self.jev.audit.emit("memory_write_unavailable", operation="relations",
@@ -205,9 +214,6 @@ class MemoryBuilder:
                             admission_enabled=self.jev_config.admission_enabled,
                             memory_type=asdict(memory_type), admission_score=score,
                             temporal_controller="magma", relations_created=dict(relation_counts))
-        interval = self.jev_config.consolidation_interval
-        if interval and not self._consolidating and self._jev_writes % interval == 0:
-            self.consolidate(node.node_id)
         return node
 
     def _store_jev_node(self, node, relations):
@@ -233,6 +239,10 @@ class MemoryBuilder:
                            other.attributes.get("source") == node.attributes.get("source")))]
             temporal_count = self.create_temporal_links(peers, latest_only=True)
             temporal_count += self.create_temporal_proximity_links(peers, latest_only=True)
+            # A failed maintenance decision must leave this write retryable.
+            interval = self.jev_config.consolidation_interval
+            if interval and not self._consolidating and (self._jev_writes + 1) % interval == 0:
+                self.consolidate(node.node_id)
         except Exception:
             self.trg.graph_db.delete_node(node.node_id)
             self.trg.vector_db.delete_vector(node.node_id)
@@ -247,7 +257,9 @@ class MemoryBuilder:
         self.index_event(node_id, interaction, metadata)
         return self.trg.graph_db.get_node(node_id)
 
-    def consolidate(self, memory_id, summarizer=None):
+    def consolidate(
+        self, memory_id: str, summarizer: Callable[[list[str]], str] | None = None,
+    ) -> list[dict[str, object]]:
         """Periodic, non-destructive consolidation; raw evidence always survives.
 
         A supplied System-Two summarizer receives source texts only after Jev
@@ -256,9 +268,12 @@ class MemoryBuilder:
         from .jev_mem_policies import find_candidates, node_state
         import hashlib
         node = self.trg.graph_db.get_node(memory_id)
-        if node is None:
+        if not isinstance(node, EventNode):
             raise ValueError("Unknown memory_id")
-        candidates = find_candidates(self.trg, node, self.jev_config.candidate_top_k)
+        candidates = find_candidates(
+            self.trg, node, self.jev_config.candidate_top_k,
+            speaker_aware_entity_gating=self.jev_config.speaker_aware_entity_gating,
+        )
         if not candidates:
             return []
         from typesafe_sdk import Choice
@@ -312,38 +327,8 @@ class MemoryBuilder:
         self.jev.audit.emit("consolidation", memory_id=node.node_id, decisions=decisions)
         return decisions
 
-    def _simple_entity_extraction(self, text: str) -> List[str]:
-        """
-        Simple fallback entity extraction using regex and heuristics.
-        Used when LLM extraction fails or for image captions.
-        """
-        import re
-        entities = []
-
-        name_pattern = r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b'
-        potential_names = re.findall(name_pattern, text)
-
-        common_words = {'The', 'This', 'That', 'These', 'Those', 'What', 'When',
-                       'Where', 'Who', 'Why', 'How', 'Image', 'Thanks', 'Wow',
-                       'Yes', 'No', 'Maybe', 'Please', 'Sorry', 'Hello', 'Hi',
-                       'Good', 'Great', 'Nice', 'Sure', 'Okay', 'Well', 'Now'}
-
-        for name in potential_names:
-            if name not in common_words and len(name) > 2:
-                entities.append(name)
-
-        im_pattern = r"I'?m\s+([A-Z][a-z]+)"
-        im_matches = re.findall(im_pattern, text)
-        entities.extend(im_matches)
-
-        seen = set()
-        unique_entities = []
-        for entity in entities:
-            if entity not in seen:
-                seen.add(entity)
-                unique_entities.append(entity)
-
-        return unique_entities[:5]
+    def _simple_entity_extraction(self, text: str, speaker: str = "") -> list[str]:
+        return extract_entities(text, speaker=speaker)
 
     def extract_event(self, turn, session_id: str, timestamp: datetime, prev_turn=None, next_turn=None) -> Dict:
         """
@@ -533,7 +518,6 @@ class MemoryBuilder:
             Episode node ID
         """
         from .graph_db import EpisodeNode
-        from .vector_db import VectorEncoder
 
         episode_node = EpisodeNode(
             node_id=episode.episode_id,
@@ -551,11 +535,9 @@ class MemoryBuilder:
             }
         )
 
-        if self.embedding_model == 'openai':
-            encoder = VectorEncoder(model_name='text-embedding-3-small', use_openai=True)
-        else:
-            encoder = VectorEncoder(model_name='all-MiniLM-L6-v2', use_openai=False)
-        embeddings = encoder.encode(f"{episode.title} {episode.content}")
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
+        embeddings = encode_document(f"{episode.title} {episode.content}")
         episode_node.embedding_vector = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
         self.trg.graph_db.add_node(episode_node)
@@ -577,14 +559,11 @@ class MemoryBuilder:
         Args:
             sample: LoCoMoSample object with session_summary data
         """
-        from .vector_db import VectorEncoder
 
         session_summaries = sample.session_summary
 
-        if self.embedding_model == 'openai':
-            encoder = VectorEncoder(model_name='text-embedding-3-small', use_openai=True)
-        else:
-            encoder = VectorEncoder(model_name='all-MiniLM-L6-v2', use_openai=False)
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
 
         for session_id in sorted(sample.conversation.sessions.keys()):
             session = sample.conversation.sessions[session_id]
@@ -605,7 +584,7 @@ class MemoryBuilder:
                 }
             )
 
-            embeddings = encoder.encode(summary_text)
+            embeddings = encode_document(summary_text)
             session_node.embedding_vector = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
             self.trg.graph_db.add_node(session_node)
@@ -837,10 +816,10 @@ class MemoryBuilder:
     def create_semantic_links(self, nodes: List[str], top_k: int = 3) -> int:
         """Create semantic links between nodes."""
         created = 0
-        from .vector_db import VectorEncoder
         import numpy as np
 
-        encoder = VectorEncoder()
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
 
         for node_id in nodes:
             node = self.trg.graph_db.get_node(node_id)
@@ -853,7 +832,7 @@ class MemoryBuilder:
                     embedding = np.array(embedding, dtype=np.float32)
             else:
                 node_text = str(node.content_narrative) if hasattr(node, 'content_narrative') else str(node)
-                embeddings = encoder.encode(node_text)
+                embeddings = encode_document(node_text)
                 embedding = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
             similar_ids = self.trg.vector_db.search(
@@ -1347,18 +1326,19 @@ class MemoryBuilder:
 
         logger.info(f"Memory saved to {self.cache_dir}")
 
-    def load(self, cache_dir=None):
+    def load(self, cache_dir: str | Path | None = None) -> None:
         """Load memory from cache directory."""
+        from .memory_transaction import recover_memory_transaction
+
         source_dir = Path(cache_dir) if cache_dir is not None else self.cache_dir
+        recover_memory_transaction(source_dir)
         graph_path = source_dir / "graph.json"
         if graph_path.exists():
             from .cache_compat import validate_cached_backend
             validate_cached_backend(source_dir, self.jev_config)
             self.trg.graph_db.load(str(graph_path))
 
-        vector_path = source_dir / "vectors"
-        if vector_path.exists():
-            self.trg.vector_db.load(str(vector_path))
+        self.trg.load_vectors(source_dir)
 
         index_path = source_dir / "keyword_index.json"
         if index_path.exists():

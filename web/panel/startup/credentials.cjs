@@ -1,6 +1,8 @@
 const { readJson, atomicWrite } = require('./store.cjs');
+const { DASHSCOPE_REGION } = require('./providers.cjs');
 const KEYS = ['DASHSCOPE_API_KEY', 'DEEPSEEK_API_KEY', 'BOXAGENT_WECHAT_KEY_MATERIAL'];
-const SETTINGS = ['BOXAGENT_DASHSCOPE_WORKSPACE_ID', 'BOXAGENT_TASK_PROVIDER', 'BOXAGENT_CODEX_BIN', 'BOXAGENT_COMPUTER_USE_CLIENT',
+const SETTINGS = ['BOXAGENT_DASHSCOPE_WORKSPACE_ID', 'BOXAGENT_DASHSCOPE_REGION', 'BOXAGENT_DECISION_MODEL',
+  'BOXAGENT_TASK_PROVIDER', 'BOXAGENT_EMBEDDING_KEEP_MULTIMODAL', 'BOXAGENT_CODEX_BIN', 'BOXAGENT_COMPUTER_USE_CLIENT',
   'BOXAGENT_WECHAT_ENABLED', 'BOXAGENT_WECHAT_NOTIFY_ALL', 'BOXAGENT_WECHAT_APP', 'BOXAGENT_WECHAT_DB_ROOT', 'BOXAGENT_WECHAT_LLDB'];
 
 class CredentialStore {
@@ -37,7 +39,11 @@ class CredentialStore {
       }
       const workspace = current.BOXAGENT_DASHSCOPE_WORKSPACE_ID;
       if (workspace && !/^[a-zA-Z0-9-]{1,128}$/.test(workspace)) throw Error('invalid_workspace');
+      const region = current.BOXAGENT_DASHSCOPE_REGION;
+      if (region && !DASHSCOPE_REGION.test(region)) throw Error('invalid_region');
       if (current.BOXAGENT_TASK_PROVIDER && !['deepseek', 'codex'].includes(current.BOXAGENT_TASK_PROVIDER)) throw Error('invalid_configuration');
+      if (current.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL !== undefined &&
+          !['0', '1'].includes(current.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL)) throw Error('invalid_configuration');
       if (current.BOXAGENT_WECHAT_ENABLED && !['0', '1'].includes(current.BOXAGENT_WECHAT_ENABLED)) throw Error('invalid_configuration');
       if (current.BOXAGENT_WECHAT_NOTIFY_ALL && !['0', '1'].includes(current.BOXAGENT_WECHAT_NOTIFY_ALL)) throw Error('invalid_configuration');
       const keys = {}, settings = {};
@@ -52,6 +58,7 @@ class CredentialStore {
     const env = await this.load();
     return { dashscope: Boolean(env.DASHSCOPE_API_KEY), deepseek: Boolean(env.DEEPSEEK_API_KEY),
       workspace: env.BOXAGENT_DASHSCOPE_WORKSPACE_ID || '', provider: env.BOXAGENT_TASK_PROVIDER || 'deepseek',
+      embeddingKeepMultimodal: env.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL === '1',
       wechatEnabled: env.BOXAGENT_WECHAT_ENABLED === '1', wechatConfigured: Boolean(env.BOXAGENT_WECHAT_KEY_MATERIAL && env.BOXAGENT_WECHAT_DB_ROOT) };
   }
 }

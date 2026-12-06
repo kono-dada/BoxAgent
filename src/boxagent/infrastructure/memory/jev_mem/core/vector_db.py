@@ -6,6 +6,7 @@ with support for both in-memory and persistent storage using FAISS.
 """
 
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from typing import Dict, List, Optional, Any, Tuple, Union
 from dataclasses import dataclass, field
 from enum import Enum
@@ -14,8 +15,17 @@ import json
 import pickle
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from unicodedata import normalize
 import logging
 from datetime import datetime
+from boxagent.infrastructure.memory.embedding_model import (
+    EMBEDDING_MARKER,
+    EMBEDDING_REPO,
+    EMBEDDING_REVISION,
+)
+
 from .local_device import local_model_device
 
 logger = logging.getLogger(__name__)
@@ -27,12 +37,18 @@ except ImportError:
     FAISS_AVAILABLE = False
     logging.warning("FAISS not available. Using NumPy-based vector search.")
 
-try:
-    from sentence_transformers import SentenceTransformer
-    SENTENCE_TRANSFORMER_AVAILABLE = True
-except ImportError:
-    SENTENCE_TRANSFORMER_AVAILABLE = False
-    logging.warning("SentenceTransformer not available. Vector encoding disabled.")
+def _save_metadata(path: Path, contents: dict[str, Any]) -> None:
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(contents, stream, indent=2, default=str)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
 
 class IndexType(Enum):
     """Types of vector indexes"""
@@ -82,6 +98,10 @@ class VectorEntry:
 
 class VectorDBInterface(ABC):
     """Abstract interface for vector database operations"""
+
+    dimension: int
+    embedding_model: str
+    persist_path: str | None
 
     @abstractmethod
     def add_vector(self, vector_id: str, vector: np.ndarray,
@@ -135,7 +155,7 @@ class FAISSVectorDB(VectorDBInterface):
     """FAISS-based vector database implementation"""
 
     def __init__(self, dimension: int = 384, index_type: str = "flat",
-                persist_path: Optional[str] = None):
+                persist_path: Optional[str] = None, *, embedding_model: str = "") -> None:
         """
         Initialize FAISS vector database
 
@@ -145,6 +165,7 @@ class FAISSVectorDB(VectorDBInterface):
             persist_path: Path to persist the index
         """
         self.dimension = dimension
+        self.embedding_model = embedding_model
         self.persist_path = persist_path
         self.entries: Dict[str, VectorEntry] = {}
         self.id_to_index: Dict[str, int] = {}
@@ -354,11 +375,11 @@ class FAISSVectorDB(VectorDBInterface):
             "id_to_index": self.id_to_index,
             "index_to_id": {str(k): v for k, v in self.index_to_id.items()},
             "next_index": self.next_index,
-            "dimension": self.dimension
+            "dimension": self.dimension,
+            "embedding_model": self.embedding_model,
         }
 
-        with open(save_dir / "metadata.json", 'w') as f:
-            json.dump(metadata, f, indent=2, default=str)
+        _save_metadata(save_dir / "metadata.json", metadata)
 
     def load(self, path: Optional[str] = None):
         """Load the vector database from disk"""
@@ -387,13 +408,18 @@ class FAISSVectorDB(VectorDBInterface):
             self.index_to_id = {int(k): v for k, v in metadata["index_to_id"].items()}
             self.next_index = metadata["next_index"]
             self.dimension = metadata["dimension"]
+            self.embedding_model = metadata.get("embedding_model", "")
+            if self.index.d != self.dimension:
+                raise ValueError("FAISS index and metadata have different dimensions")
 
 class NumpyVectorDB(VectorDBInterface):
     """Simple NumPy-based vector database for when FAISS is not available"""
 
-    def __init__(self, dimension: int = 384, persist_path: Optional[str] = None):
+    def __init__(self, dimension: int = 384, persist_path: Optional[str] = None, *,
+                 embedding_model: str = "") -> None:
         """Initialize NumPy vector database"""
         self.dimension = dimension
+        self.embedding_model = embedding_model
         self.persist_path = persist_path
         self.entries: Dict[str, VectorEntry] = {}
 
@@ -509,11 +535,13 @@ class NumpyVectorDB(VectorDBInterface):
 
         save_data = {
             "entries": {vid: e.to_dict() for vid, e in self.entries.items()},
-            "dimension": self.dimension
+            "dimension": self.dimension,
+            "embedding_model": self.embedding_model,
         }
 
-        with open(save_path, 'w') as f:
-            json.dump(save_data, f, indent=2, default=str)
+        target = Path(save_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _save_metadata(target, save_data)
 
     def load(self, path: Optional[str] = None):
         """Load the vector database from disk"""
@@ -530,78 +558,168 @@ class NumpyVectorDB(VectorDBInterface):
                 for vid, e in save_data["entries"].items()
             }
             self.dimension = save_data["dimension"]
+            self.embedding_model = save_data.get("embedding_model", "")
+
+_QUERY_PROMPT = "task: search result | query: "
+_DOCUMENT_PROMPT = "title: none | text: "
+_QUERY_CACHE_SIZE = 256
+_MINILM = "all-MiniLM-L6-v2"
+
+
+def _model_metadata(path: Path) -> dict[str, object]:
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid embedding model metadata: {path.name}")
+    return data
+
 
 class VectorEncoder:
-    """Helper class for encoding text to vectors"""
+    """Encode queries and stored text in the same embedding space."""
 
-    def __init__(self, model_name: str = 'text-embedding-3-small', use_openai: bool = True):
-        """Initialize the vector encoder
-
-        Args:
-            model_name: Model name (OpenAI or sentence-transformers)
-            use_openai: Whether to use OpenAI embeddings (default: True)
-        """
+    def __init__(
+        self, model_name: str = "text-embedding-3-small", use_openai: bool = True,
+    ) -> None:
         self.use_openai = use_openai
-
+        self._gemma = False
         if use_openai:
-            # Use OpenAI encoder
             try:
                 from .openai_encoder import OpenAIVectorEncoder
+
                 self.encoder = OpenAIVectorEncoder(model_name)
                 self.dimension = self.encoder.dimension
-                logger.info(f"Using OpenAI embeddings ({model_name}, {self.dimension} dims)")
-            except Exception as e:
-                logger.warning(f"Failed to initialize OpenAI encoder: {e}")
-                logger.info("Falling back to sentence-transformers")
+                self.model_identifier = f"{model_name}:{self.dimension}"
+                return
+            except Exception as exc:
+                logger.warning("OpenAI embeddings unavailable, falling back to a local encoder: %s",
+                               type(exc).__name__)
                 self.use_openai = False
 
-        if not self.use_openai:
-            # Use sentence-transformers
-            if not SENTENCE_TRANSFORMER_AVAILABLE:
-                raise ImportError("SentenceTransformer not available. Install with: pip install sentence-transformers")
+        if model_name.startswith("text-embedding"):
+            model_name = _MINILM
+        if model_name == _MINILM:
+            model_name = os.environ.get("BOXAGENT_EMBEDDING_MODEL") or model_name
+        model_path = Path(model_name).expanduser()
+        local = model_path.is_dir()
+        config = _model_metadata(model_path / "config.json") if local else {}
+        self._gemma = (
+            config.get("model_type") == "embedding_gemma2"
+            or (not local and model_name in (EMBEDDING_REPO, "embeddinggemma-2"))
+        )
+        if self._gemma:
+            self._init_gemma(str(model_path) if local else EMBEDDING_REPO, local=local)
+            return
 
-            # Revert to default model if OpenAI model name was passed
-            if model_name.startswith('text-embedding'):
-                model_name = 'all-MiniLM-L6-v2'
+        from sentence_transformers import SentenceTransformer
 
-            if model_name == 'all-MiniLM-L6-v2':
-                model_name = os.environ.get('BOXAGENT_EMBEDDING_MODEL', model_name)
-            self.model = SentenceTransformer(model_name, device=local_model_device())
-            self.dimension = self.model.get_sentence_embedding_dimension()
-            logger.info(f"Using sentence-transformers ({model_name}, {self.dimension} dims)")
+        self.model = SentenceTransformer(str(model_path) if local else model_name,
+                                         device=local_model_device())
+        self.dimension = self.model.get_sentence_embedding_dimension()
+        marker = _model_metadata(model_path / EMBEDDING_MARKER) if local else {}
+        identifier = marker.get("repo_id") or config.get("_name_or_path") or model_name
+        self.model_identifier = f"{identifier}:{self.dimension}"
 
-    def encode(self, texts: Union[str, List[str]]) -> np.ndarray:
-        """Encode text(s) to vectors"""
+    def _init_gemma(self, model_name: str, *, local: bool) -> None:
+        import torch
+        from transformers import AutoConfig, AutoModel, AutoTokenizer
+
+        options = {"local_files_only": True} if local else {"revision": EMBEDDING_REVISION}
+        config = AutoConfig.from_pretrained(model_name, **options)
+        config.vision_config = None
+        config.audio_config = None
+        self.dimension = config.text_config.embedding_dim
+        self.model_identifier = f"{EMBEDDING_REPO}:{self.dimension}"
+        self._gemma_device = local_model_device() or "cpu"
+        self._gemma_tokenizer = AutoTokenizer.from_pretrained(model_name, **options)
+        self._gemma_model = AutoModel.from_pretrained(
+            model_name, config=config, dtype=torch.float32, **options,
+        ).to(self._gemma_device).eval()
+        self._query_cache: OrderedDict[tuple[str, str], np.ndarray] = OrderedDict()
+        self._query_lock = Lock()
+        self._encode_gemma(["warmup"], prompt="")
+
+    def _encode_gemma(
+        self, texts: list[str], *, prompt: str, batch_size: int = 32,
+    ) -> np.ndarray:
+        import torch
+
+        batches: list[np.ndarray] = []
+        with torch.inference_mode():
+            for offset in range(0, len(texts), batch_size):
+                tokens = self._gemma_tokenizer(
+                    [prompt + text for text in texts[offset:offset + batch_size]],
+                    padding=True, truncation=True, max_length=8192, return_tensors="pt",
+                )
+                inputs = tokens["input_ids"].to(self._gemma_device)
+                mask = tokens["attention_mask"].to(self._gemma_device)
+                hidden = self._gemma_model(input_ids=inputs, attention_mask=mask).last_hidden_state
+                weights = mask.unsqueeze(-1)
+                pooled = (hidden * weights).sum(dim=1) / weights.sum(dim=1).clamp(min=1)
+                normalized = torch.nn.functional.normalize(pooled, p=2, dim=-1)
+                batches.append(normalized.cpu().numpy())
+        return (np.concatenate(batches) if batches
+                else np.empty((0, self.dimension), dtype=np.float32))
+
+    def encode_query(self, texts: str | list[str]) -> np.ndarray:
+        if not self._gemma:
+            return self.encode(texts)
+        if not isinstance(texts, str):
+            return self._encode_gemma(texts, prompt=_QUERY_PROMPT)
+        text = normalize("NFC", texts.strip())
+        key = ("query", text)
+        with self._query_lock:
+            cached = self._query_cache.get(key)
+            if cached is not None:
+                self._query_cache.move_to_end(key)
+                return cached.copy()
+        result = self._encode_gemma([text], prompt=_QUERY_PROMPT)
+        with self._query_lock:
+            self._query_cache[key] = result.copy()
+            self._query_cache.move_to_end(key)
+            if len(self._query_cache) > _QUERY_CACHE_SIZE:
+                self._query_cache.popitem(last=False)
+        return result
+
+    def encode_document(self, texts: str | list[str], *, batch_size: int = 32) -> np.ndarray:
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        if self._gemma:
+            return self._encode_gemma(
+                [texts] if isinstance(texts, str) else texts,
+                prompt=_DOCUMENT_PROMPT, batch_size=batch_size,
+            )
+        return self.encode(texts) if isinstance(texts, str) else self.encode_batch(texts, batch_size)
+
+    def encode(self, texts: str | list[str]) -> np.ndarray:
+        """Keep the legacy entry point for encoding stored text."""
+        if self._gemma:
+            return self.encode_document(texts)
         if self.use_openai:
             return self.encoder.encode(texts)
-        else:
-            if isinstance(texts, str):
-                texts = [texts]
-            embeddings = self.model.encode(texts, convert_to_numpy=True)
-            return embeddings.astype(np.float32)
+        rows = [texts] if isinstance(texts, str) else texts
+        return self.model.encode(rows, convert_to_numpy=True).astype(np.float32)
 
-    def encode_batch(self, texts: List[str], batch_size: int = 32) -> np.ndarray:
-        """Encode texts in batches for efficiency"""
+    def encode_batch(self, texts: list[str], batch_size: int = 32) -> np.ndarray:
+        if self._gemma:
+            return self.encode_document(texts, batch_size=batch_size)
         if self.use_openai:
-            # OpenAI encoder handles batching internally
             return self.encoder.encode_batch(texts, batch_size=min(batch_size, 100))
-        else:
-            embeddings = self.model.encode(
-                texts,
-                batch_size=batch_size,
-                convert_to_numpy=True,
-                show_progress_bar=len(texts) > 100
-            )
-            return embeddings.astype(np.float32)
+        return self.model.encode(
+            texts, batch_size=batch_size, convert_to_numpy=True, show_progress_bar=len(texts) > 100,
+        ).astype(np.float32)
 
-    def encode_with_timeout(self, texts, timeout_seconds):
+    def encode_with_timeout(self, texts: str | list[str], timeout_seconds: float) -> np.ndarray:
         """Bound remote embedding requests during Jev-Mem retrieval."""
         if self.use_openai:
             return self.encoder.encode(texts, timeout_seconds=timeout_seconds)
-        return self.encode(texts)
+        return self.encode_query(texts)
+
 
 def create_vector_db(backend: str = "auto", dimension: int = 1536,
-                    persist_path: Optional[str] = None) -> VectorDBInterface:
+                    persist_path: Optional[str] = None, *,
+                    embedding_model: str = "") -> FAISSVectorDB | NumpyVectorDB:
     """
     Factory function to create appropriate vector database
 
@@ -619,9 +737,9 @@ def create_vector_db(backend: str = "auto", dimension: int = 1536,
     if backend == "faiss":
         if not FAISS_AVAILABLE:
             logging.warning("FAISS requested but not available, falling back to NumPy")
-            return NumpyVectorDB(dimension, persist_path)
-        return FAISSVectorDB(dimension, persist_path=persist_path)
+            return NumpyVectorDB(dimension, persist_path, embedding_model=embedding_model)
+        return FAISSVectorDB(dimension, persist_path=persist_path, embedding_model=embedding_model)
     elif backend == "numpy":
-        return NumpyVectorDB(dimension, persist_path)
+        return NumpyVectorDB(dimension, persist_path, embedding_model=embedding_model)
     else:
         raise ValueError(f"Unknown backend: {backend}")

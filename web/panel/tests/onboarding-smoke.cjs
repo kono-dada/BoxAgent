@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
     detectTools: async () => ({ codex: '/fixture/codex', client: '/fixture/SkyComputerUseClient' }),
     permissions: { snapshot: () => ({ microphone: granted ? 'granted' : 'denied', speech: speechGranted ? 'granted' : 'not-determined', screen: 'denied', accessibility: false }),
       request: async permission => { if (permission === 'speech') speechGranted = true; else granted = true; } },
-    runtime: { localStatus: async () => ({ core: ready(), memory: ready(), vision: ready() }), environment: value => value,
+    runtime: { localStatus: async () => ({ core: ready(), embedding: ready(), memory: ready(), vision: ready() }), environment: value => value,
       install: async (_config, signal) => {
         coordinator.progress = { component: 'vision-model', phase: 'downloading', bytes: 64 * 1024 ** 2, total: 256 * 1024 ** 2 };
         coordinator.emit();
@@ -45,6 +45,7 @@ app.whenReady().then(async () => {
     ensureEngine: async () => { if (!healthy) throw Error('fixture engine failed'); }, stopEngine: async () => {},
     enterDesktop: async () => { shown++; }, broadcast: state => setup?.send(state),
     validate: async config => ({ qwen: config.DASHSCOPE_API_KEY === 'test-key' ? ready() : { state: 'invalid', code: 'qwen_auth_failed' },
+      decision: config.DASHSCOPE_API_KEY === 'test-key' ? ready() : { state: 'invalid', code: 'decision_auth_or_entitlement_failed' },
       task: config.DEEPSEEK_API_KEY === 'test-ds-key' ? ready() : { state: 'invalid', code: 'deepseek_auth_failed' } }),
   });
   setup = createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: path.resolve(__dirname, '..'), registerWindow: () => {}, coordinator, shell: { showItemInFolder: () => {} } });
@@ -93,6 +94,7 @@ app.whenReady().then(async () => {
   await evaluate(`document.querySelector('footer .setup-primary').click()`);
   await waitFor(`document.querySelector('h1')?.textContent === '模型服务'`);
   assert.equal(await evaluate(`document.querySelector('.setup-provider-submit').disabled`), true);
+  assert.match(await evaluate(`document.querySelector('.setup-billing')?.textContent`), /decision-model.*输入 Token.*计费/);
   await checkLayout();
   await capture('providers-empty');
   assert.equal(await evaluate(`(() => {
@@ -162,6 +164,15 @@ app.whenReady().then(async () => {
   await waitFor(`document.querySelector('h1')?.textContent === '本地组件'`);
   await checkLayout();
   await capture('components');
+  const embeddingToggle = "document.querySelector('.setup-embedding-option input')";
+  assert.equal(await evaluate(`${embeddingToggle}.checked`), false);
+  await evaluate(`${embeddingToggle}.click()`);
+  await waitFor(`!${embeddingToggle}.disabled && ${embeddingToggle}.checked`);
+  assert.equal((await credentials.load()).BOXAGENT_EMBEDDING_KEEP_MULTIMODAL, '1');
+  await evaluate(`${embeddingToggle}.click()`);
+  await waitFor(`!${embeddingToggle}.disabled && !${embeddingToggle}.checked`);
+  assert.equal((await credentials.load()).BOXAGENT_EMBEDDING_KEEP_MULTIMODAL, '0');
+  await checkLayout();
   await evaluate(`document.querySelector('footer .setup-primary').click()`);
   await waitFor(`Boolean(document.querySelector('progress'))`);
   assert.equal(await evaluate(`document.querySelector('progress').position`), .25);

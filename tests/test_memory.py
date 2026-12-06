@@ -208,6 +208,19 @@ class MemoryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(forgotten["deleted"]), 1)
         self.assertTrue((await self.worker.save())["saved"])
 
+    def test_worker_uses_configured_deep_budget_and_respects_explicit_limits(self) -> None:
+        worker = Worker.__new__(Worker)
+        worker.system = Mock()
+        worker.system.memory_builder.jev_config.answer_top_k = 37
+        worker.system.graph_db.nodes = {}
+        worker.direct_query_engine = Mock()
+        for mode, requested, expected in (("deep", {}, 37), ("deep", {"top_k": 2}, 2),
+                                          ("direct", {}, 5)):
+            engine = worker.system.query_engine if mode == "deep" else worker.direct_query_engine
+            engine.query.return_value = (Mock(anchor_nodes=[], metadata={}), "")
+            worker.handle({"operation": "query", "question": "test", "mode": mode, **requested})
+            engine.query.assert_called_with("test", top_k=expected)
+
     async def test_validation_error_and_cancel_reset_protocol(self):
         with self.assertRaisesRegex(ValueError, "非空列表"):
             await self.worker.remember([])
@@ -228,6 +241,25 @@ class MemoryWorkerTests(unittest.IsolatedAsyncioTestCase):
             await self.worker._request("slow")
         self.assertIsNone(self.worker.process)
         self.assertEqual((await self.worker.health())["status"], "ready")
+
+    async def test_large_inspect_response_exceeding_default_stream_limit(self) -> None:
+        await self.worker.remember([{"content": "x" * 10_000} for _ in range(10)])
+        graph = await self.worker.inspect(node_limit=100, edge_limit=200)
+        self.assertEqual(len(graph["nodes"]), 10)
+
+    async def test_stream_limit_overrun_resets_worker(self) -> None:
+        fixture = Path(__file__).parent / "fixtures/memory_worker.py"
+        worker = JevMemWorker(
+            command=[sys.executable, str(fixture)],
+            log_path=Path(self.directory.name) / "overrun-worker.log",
+            startup_timeout=2, request_timeout=2, stream_limit=512)
+        try:
+            with self.assertRaisesRegex(MemoryUnavailable, "ValueError"):
+                await worker.remember([{"content": "x" * 1000}])
+            self.assertIsNone(worker.process)
+            self.assertEqual((await worker.health())["status"], "ready")
+        finally:
+            await worker.close()
 
     def test_jev_backend_requires_key(self):
         worker = JevMemWorker(backend="jev", command=[sys.executable, "unused"])
@@ -427,6 +459,31 @@ class IngestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(contains_secret("密码: example-only-not-real"))
         self.assertNotIn("example-only-not-real",
                          redact_memory_source("密码: example-only-not-real"))
+
+    async def test_committed_credentials_never_reach_the_memory_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sessions = JsonlSessionStore(root / "conversations")
+            jobs = JsonMemoryJobStore(root / "memory")
+            backend = RecordingBackend()
+            ingestion = MemoryIngestionCoordinator(
+                sessions, jobs, service=MemoryService(backend, jobs))
+            conversation = ConversationService(sessions, message_sinks=(ingestion,))
+            await conversation.start()
+            await ingestion.start()
+            try:
+                await conversation.begin_interaction("API_KEY=sk-example-only-1234567890")
+                await conversation.begin_interaction("我的密码是 Example-Only-1234，请记住。")
+                await ingestion.drain()
+                stored = await jobs.jobs()
+                self.assertEqual(len(stored), 2)
+                self.assertEqual(backend.observations, [])
+                for job in stored:
+                    self.assertEqual(job.status, "completed")
+                    self.assertEqual(job.result["reason"], "secret")
+                    self.assertEqual(job.result["admitted"], 0)
+            finally:
+                await ingestion.close()
 
     async def test_rejected_filler_reaches_admission_and_stays_in_history(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -716,6 +773,80 @@ class ProjectionAndRecallTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await service.prewarm_task
         await service.close()
+
+    async def test_activation_emits_distinct_ids_for_repeated_queries_without_blocking(self):
+        events = []
+        traces = []
+
+        class TraversedBackend(RecordingBackend):
+            async def query(self, question, *, top_k=5, mode="deep"):
+                self.queries.append((question, top_k, mode))
+                return {
+                    "memories": [
+                        {"id": "n1", "type": "EVENT", "content": "种子记忆",
+                         "timestamp": None, "metadata": {"dia_id": "D1:1"}},
+                    ],
+                    "evidence": "种子记忆",
+                    "trace": {"mode": mode, "latency_seconds": 0.012, "retrieval_depth": 1},
+                    "activation": {
+                        "seed_ids": ["n1"],
+                        "visited_order": ["n1", "n2"],
+                        "graph_selected_ids": ["n1"],
+                        "support_ids": ["n2"],
+                        "context_ids": ["n1", "n2"],
+                        "scores": {"n1": 0.9, "n2": 0.4},
+                        "paths": {"n1": ["n1"], "n2": ["n1", "n2"]},
+                        "traversed_edges": [
+                            {"source": "n1", "target": "n2", "relation": "semantic", "hop": 1}
+                        ],
+                        "top_k": 1,
+                        "graph_node_count": 2,
+                        "graph_edge_count": 1,
+                        "nodes": [
+                            {"id": "n1", "type": "EVENT", "content": "种子记忆",
+                             "timestamp": None, "source": "chat", "dia_id": "D1:1", "speaker": "A"},
+                            {"id": "n2", "type": "EVENT", "content": "补全原话",
+                             "timestamp": None, "source": "chat", "dia_id": "D1:2", "speaker": "B"},
+                        ],
+                    },
+                }
+
+        backend = TraversedBackend()
+        service = MemoryService(backend, on_activation=events.append)
+        module = MemoryModule(service, trace=lambda ev, **kw: traces.append((ev, kw)))
+
+        await module.recall("同一句话", top_k=1, mode="deep")
+        await module.recall("同一句话", top_k=1, mode="deep")
+        self.assertEqual(len(events), 2)
+        self.assertNotEqual(events[0]["activation_id"], events[1]["activation_id"])
+        self.assertEqual(len(events[0]["edges"]), 1)
+        self.assertEqual(module.last_activation()["activation_id"], events[1]["activation_id"])
+
+        # Direct hit without graph traversal produces zero edges and does not log activation payload
+        direct_backend = RecordingBackend()
+        direct_backend.nodes = [
+            {"id": "d1", "type": "EVENT", "content": "直接命中", "timestamp": None, "metadata": {}}
+        ]
+        direct_events = []
+        direct_traces = []
+        direct_service = MemoryService(direct_backend, on_activation=direct_events.append)
+        direct_module = MemoryModule(
+            direct_service, trace=lambda ev, **kw: direct_traces.append((ev, kw))
+        )
+        await direct_module.prepare_context("直接问一次", top_k=3, consumer="qwen_realtime")
+        self.assertEqual(len(direct_events), 1)
+        self.assertEqual(direct_events[0]["edges"], [])
+        finished = [kw for ev, kw in direct_traces if ev == "memory_recall_finished"]
+        self.assertEqual(len(finished), 1)
+        self.assertNotIn("activation", finished[0])
+
+        # Failing listener never blocks retrieval
+        def broken_listener(_activation):
+            raise RuntimeError("listener boom")
+
+        safe_service = MemoryService(direct_backend, on_activation=broken_listener)
+        recalled = await safe_service.recall("即使回调失败也要正常返回", mode="direct")
+        self.assertEqual(recalled["status"], "succeeded")
 
 
 class JobStoreTests(unittest.IsolatedAsyncioTestCase):

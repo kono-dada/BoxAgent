@@ -64,7 +64,7 @@ app.whenReady().then(async()=>{
     await capture('conversation-narrow-dark-en');window.setContentSize(1200,820);
    }
    await check(`!/[\\u4e00-\\u9fff]/.test([...document.querySelectorAll('#content button, #content h2, #content dt, .console-legend')].map(n=>n.textContent.replace(/用户原文：能力/g,'')).join(''))`,'English labels '+view);
-   if(view==='memory'){await new Promise(r=>setTimeout(r,800));await check(`document.querySelector('.memory-canvas canvas')!==null && getComputedStyle(document.querySelector('.graph-surface')).backgroundColor==='rgb(28, 28, 28)'`,'neutral dark memory canvas and surface render');await capture('memory-dark-en');}
+   if(view==='memory'){await new Promise(r=>setTimeout(r,800));await check(`document.querySelector('.memory-canvas canvas')!==null && Boolean(document.querySelector('.graph-surface.is-cosmic-stage'))`,'immersive cosmic 3D memory canvas and surface render');await capture('memory-dark-en');}
    if(view==='context'){await check(`document.querySelector('.context-browser select').selectedOptions[0].textContent==='Current context'`,'context request labels translated');await capture('context-dark-en');}
   }
   await nav('settings');await nav('persona');await check(`document.querySelector('[aria-label="Companion name"]').value==='用户原文：名字'`,'persona draft remains verbatim');
