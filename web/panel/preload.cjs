@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld("boxagent", {
   onPerform: (callback) => subscribe("desktop:perform", callback),
   onInteract: (callback) => subscribe("desktop:interact", callback),
   onNewSession: (callback) => subscribe("desktop:new-session", callback),
+  onPermissions: (callback) => subscribe("desktop:permissions", callback),
+  onNavigate: (callback) => subscribe("panel:navigate", callback),
+  onTrayMenu: (callback) => subscribe("desktop:tray-menu", callback),
   desktopAction: (action, params) =>
     ipcRenderer.send("desktop:action", action, params),
 });

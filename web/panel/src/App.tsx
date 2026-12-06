@@ -46,7 +46,8 @@ export function App({ bridge }: { bridge: PanelBridge }) {
   const saved = useRef(new Map<string, { scroll: number; query: string }>()),
     restoreScroll = useRef<number | null>(null),
     refreshId = useRef(0),
-    loadId = useRef(0);
+    loadId = useRef(0),
+    changeRef = useRef<(next: View, selected?: string) => void>(() => {});
   const key = (view: View, selected: string) => `${view}:${globalViews.has(view) ? 'global' : selected}`;
   const scope = key(route.view, route.selected);
   function change(next: View, selected = route.selected) {
@@ -61,6 +62,7 @@ export function App({ bridge }: { bridge: PanelBridge }) {
       previous: settingViews.has(route.view) ? route.previous : route.view,
     });
   }
+  changeRef.current = change;
   const refresh = useCallback(
     async (selected?: string) => {
       const mine = ++refreshId.current;
@@ -118,10 +120,14 @@ export function App({ bridge }: { bridge: PanelBridge }) {
         setDiagnostic(message);
       }
     });
+    const stopNavigate = bridge.onNavigate?.((view) => {
+      if (Object.hasOwn(pageInfo, view)) changeRef.current(view as View);
+    });
     void refresh();
     return () => {
       stopState();
       stopDiagnostic();
+      stopNavigate?.();
       refreshId.current++;
     };
   }, [bridge, refresh]);

@@ -113,24 +113,29 @@ async function runSmoke(window) {
     const graph = await js(`boxagent.request('memory_snapshot', {node_limit:100,edge_limit:500})`);
     report.graph = {nodes: graph.nodes.length, edges: graph.edges.length};
     const pixels = await js(`(() => {
-      const canvas = document.querySelector('.memory-canvas canvas'), data = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
-      let count = 0; for(let i=0;i<data.length;i+=4) if(data[i+3] && Math.max(data[i],data[i+1],data[i+2])-Math.min(data[i],data[i+1],data[i+2]) > 40) count++;
+      const canvas = document.querySelector('.memory-canvas canvas');
+      if (!canvas) return 0;
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+      if (!gl) return 0;
+      const w = Math.min(canvas.width, 400), h = Math.min(canvas.height, 400);
+      const data = new Uint8Array(w * h * 4);
+      gl.readPixels(Math.floor((canvas.width - w) / 2), Math.floor((canvas.height - h) / 2), w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      let count = 0; for(let i=0;i<data.length;i+=4) if(data[i]>40 || data[i+1]>40 || data[i+2]>40) count++;
       return count;
     })()`);
-    check(pixels > 1000 || !graph.nodes.length, 'memory graph draws actual colored nodes on canvas');
+    check(pixels > 100 || !graph.nodes.length, 'memory graph draws actual colored nodes on canvas');
     await js(`document.getElementById('page').scrollTop=0; document.activeElement.blur()`); await capture('memory-graph');
     if (graph.nodes.length) {
       window.show(); window.focus();
       await js(`document.querySelector('.memory-canvas').scrollIntoView({block:'center'})`);
       await new Promise(resolve=>setTimeout(resolve,200));
       const point = await js(`(() => {
-        const canvas=document.querySelector('.memory-canvas canvas'), ctx=canvas.getContext('2d'), box=canvas.getBoundingClientRect();
-        const image=ctx.getImageData(0,0,canvas.width,canvas.height);
-        for(let y=0;y<canvas.height;y+=2) for(let x=0;x<canvas.width-40;x+=2) {
-          const i=(y*canvas.width+x)*4, j=(y*canvas.width+x+40)*4;
-          if(image.data[i]===98 && image.data[i+1]===149 && image.data[i+2]===206 && image.data[j]===98 && image.data[j+1]===149 && image.data[j+2]===206)
-            { const point={x:Math.round(box.left+(x+20)*box.width/canvas.width),y:Math.round(box.top+y*box.height/canvas.height)};
-              if(point.y > 50 && point.y < innerHeight-20 && document.elementFromPoint(point.x,point.y)===canvas) return point; }
+        const host = document.querySelector('.memory-canvas'), box = host.getBoundingClientRect();
+        for (const node of ${JSON.stringify(graph.nodes.slice(0, 30))}) {
+          const p = host.__projectNode?.(node.id);
+          if (p && p.visible && p.x > 40 && p.x < box.width - 40 && p.y > 40 && p.y < box.height - 40) {
+            return { x: Math.round(box.left + p.x), y: Math.round(box.top + p.y) };
+          }
         }
         return null;
       })()`);
@@ -141,16 +146,17 @@ async function runSmoke(window) {
         await new Promise(resolve=>setTimeout(resolve,200));
         check(await js(`Boolean(document.querySelector('.inspector-content'))`), 'real canvas mouse click selects memory node');
         const before = await js(`document.querySelector('.memory-canvas canvas').toDataURL()`);
-        window.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
-        for(let step=1;step<=6;step++) { window.webContents.sendInputEvent({type:'mouseMove',x:point.x+step*8,y:point.y+step*4}); await new Promise(resolve=>setTimeout(resolve,25)); }
-        window.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:point.x+48,y:point.y+24});
-        await new Promise(resolve=>setTimeout(resolve,150));
-        check(await js(`document.querySelector('.memory-canvas canvas').toDataURL() !== ${JSON.stringify(before)}`), 'native mouse drag moves graph node');
+        const dragStart = await js(`(() => { const b = document.querySelector('.memory-canvas').getBoundingClientRect(); return { x: Math.round(b.left + b.width * 0.45), y: Math.round(b.top + b.height * 0.5) }; })()`);
+        window.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...dragStart});
+        for(let step=1;step<=6;step++) { window.webContents.sendInputEvent({type:'mouseMove',x:dragStart.x+step*10,y:dragStart.y+step*5}); await new Promise(resolve=>setTimeout(resolve,25)); }
+        window.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,x:dragStart.x+60,y:dragStart.y+30});
+        await new Promise(resolve=>setTimeout(resolve,180));
+        check(await js(`document.querySelector('.memory-canvas canvas').toDataURL() !== ${JSON.stringify(before)}`), 'native mouse drag orbits 3D graph');
         const beforeZoom = await js(`document.querySelector('.memory-canvas canvas').toDataURL()`);
-        window.webContents.sendInputEvent({type:'mouseWheel',x:point.x+48,y:point.y+24,deltaY:120,deltaX:0,canScroll:true});
-        await new Promise(resolve=>setTimeout(resolve,200));
+        window.webContents.sendInputEvent({type:'mouseWheel',x:dragStart.x+60,y:dragStart.y+30,deltaY:160,deltaX:0,canScroll:true});
+        await new Promise(resolve=>setTimeout(resolve,220));
         check(await js(`document.querySelector('.memory-canvas canvas').toDataURL() !== ${JSON.stringify(beforeZoom)}`), 'native wheel zoom changes graph view');
-      } else throw new Error('No graph node pixel found for mouse selection');
+      } else throw new Error('No 3D graph node projection found for mouse selection');
     }
     await js(`document.querySelectorAll('.explorer-heading .segmented button')[1].click()`);
     await new Promise(resolve => setTimeout(resolve, 150));

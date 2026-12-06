@@ -27,6 +27,7 @@ const methods = new Set([
   "session_timeline",
   "session_events",
   "memory_snapshot",
+  "memory_activation",
   "memory_evidence",
   "delete_memory_node",
   "create_session",
@@ -86,10 +87,21 @@ function registerWindow(window) {
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
 }
-function showPanel() {
+function navigatePanel(view) {
+  if (typeof view !== "string" || !view || !panel || panel.isDestroyed()) return;
+  if (panel.webContents.isLoading()) {
+    panel.webContents.once("did-finish-load", () => {
+      if (panel && !panel.isDestroyed()) panel.webContents.send("panel:navigate", view);
+    });
+  } else {
+    panel.webContents.send("panel:navigate", view);
+  }
+}
+function showPanel(initialView) {
   if (panel && !panel.isDestroyed()) {
     panel.show();
     panel.focus();
+    navigatePanel(initialView);
     return panel;
   }
   panel = new BrowserWindow({
@@ -122,6 +134,7 @@ function showPanel() {
     panel = null;
   });
   panel.loadFile(path.join(__dirname, "dist/index.html"));
+  navigatePanel(initialView);
   panel.show();
   return panel;
 }
@@ -156,7 +169,7 @@ function startDesktop() {
       service,
       client,
       data,
-      showPanel,
+      showPanel: (view) => showPanel(typeof view === "string" ? view : undefined),
       showCamera: () => camera.show(),
       broadcast,
       registerWindow,
@@ -217,7 +230,7 @@ app.whenReady().then(async () => {
         submenu: [
           { label: "关于 BoxAgent", role: "about" },
           { label: '设置与权限…', accelerator: 'CmdOrCtrl+,', click: () => {
-            if (localPermissions) { void localPermissions.show().catch(console.error); return; }
+            if (localPermissions) { showPanel('controls'); return; }
             if (!startup || !setupWindow) return;
             void startup.request('repair-permissions').then(() => setupWindow.show());
           } },
@@ -248,9 +261,11 @@ app.whenReady().then(async () => {
     onState: (state) => broadcast('desktop:camera', state) });
   ipcMain.handle('camera:request', (event, method, params) => camera.request(event, method, params));
   client.on("state", (state, event) => {
-    broadcast("engine:state", state);
+    if (event?.state) {
+      broadcast("engine:state", state);
+      host?.stateChanged(state, event);
+    }
     broadcast("engine:event", event);
-    host?.stateChanged(state, event);
   });
   client.on("online", () => {
     host?.updateMenu();
@@ -264,9 +279,20 @@ app.whenReady().then(async () => {
     broadcast("engine:diagnostic", "Engine 已断开");
     if (!disposed) reconnect = setTimeout(() => client.connect(), 1000);
   });
-  ipcMain.handle("engine:request", (event, method, params) => {
+  ipcMain.handle("engine:request", async (event, method, params) => {
     if (!windows.has(BrowserWindow.fromWebContents(event.sender)))
       throw Error("未知窗口");
+    if (method === 'desktop_permissions') {
+      if (!localPermissions) return { supported: false };
+      return { supported: true, permissions: await localPermissions.refresh() };
+    }
+    if (method === 'desktop_request_permission') {
+      if (!localPermissions) throw Error('当前运行模式不支持本机权限管理');
+      const permission = params?.permission;
+      if (!['microphone', 'speech', 'screen', 'accessibility'].includes(permission))
+        throw Error('无效的权限类型');
+      return { supported: true, permissions: await localPermissions.request(permission) };
+    }
     if (method === 'desktop_open_web_source') {
       const url = publicSourceUrl(params?.url);
       return shell.openExternal(url).then(() => ({ status: 'opened' }));
@@ -331,6 +357,7 @@ app.whenReady().then(async () => {
           at: new Date().toISOString(), executable: process.execPath, permissions,
         }, null, 2), { mode: 0o600 });
       },
+      onChange: permissions => broadcast('desktop:permissions', { supported: true, permissions }),
     });
     await localPermissions.refresh();
     app.on('browser-window-focus', () => { void localPermissions.refresh().catch(console.error); });
@@ -390,6 +417,10 @@ app.whenReady().then(async () => {
       void host
         .report(event.sender, params)
         .catch((error) => host.feedback(error.message));
+    else if (action === "tray-menu-action") host.executeTrayAction(params?.id);
+    else if (action === "tray-menu-close") host.hideTrayMenu();
+    else if (action === "tray-menu-resize") host.resizeTrayMenu(event.sender, params?.height);
+    else if (action === "tray-menu-ready") host.sendTrayMenu();
     else if (action === "context-menu")
       host.menu?.popup({ window: BrowserWindow.fromWebContents(event.sender) });
   });
@@ -403,7 +434,6 @@ app.whenReady().then(async () => {
   } else if (companionMode) {
     try {
       await startDesktop();
-      if (localPermissions?.missing()) void localPermissions.show().catch(console.error);
     } catch (error) {
       console.error(error);
       host?.feedback(error.message);

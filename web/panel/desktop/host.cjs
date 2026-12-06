@@ -20,6 +20,7 @@ const {
   scalePetCrop,
   bubbleFrame,
   taskFrame,
+  trayPopoverFrame,
   linkedFrames,
   clampFrames,
 } = require("./layout.cjs");
@@ -98,6 +99,11 @@ class DesktopHost {
     this.engineReady = false;
     this.bubbleReady = false;
     this.loading = false;
+    this.trayMenu = null;
+    this.trayMenuReady = false;
+    this.trayMenuClosedAt = 0;
+    this.trayAnchorBounds = null;
+    this.trayMenuHeight = 320;
     this.displayTarget = null;
     this.displayLabel = '';
     this.displayProfile = 'desktop';
@@ -150,6 +156,10 @@ class DesktopHost {
     return window;
   }
   setCompanionLevel(window, level, scene) {
+    if (window === this.trayMenu) {
+      window.setAlwaysOnTop(true, 'screen-saver', 1);
+      return;
+    }
     if (window === this.gameDock && this.gameShieldOffset) {
       window.setAlwaysOnTop(true, 'screen-saver', this.gameShieldOffset);
       return;
@@ -279,7 +289,12 @@ class DesktopHost {
     this.updateMenu();
     for (const event of ['display-added', 'display-removed', 'display-metrics-changed'])
       screen.on(event, this.displayChanged);
-    this.tray.on("click", () => this.toggleBubble());
+    if (process.platform === "darwin") {
+      this.tray.on("click", (_event, bounds) => this.showTrayMenu(bounds));
+      this.tray.on("right-click", (_event, bounds) => this.showTrayMenu(bounds));
+    } else {
+      this.tray.on("click", () => this.toggleBubble());
+    }
     if (
       !globalShortcut.register("Control+Alt+Space", () => this.quickControl("toggle_voice"))
     )
@@ -395,7 +410,8 @@ class DesktopHost {
       ...(this.wakeWord ? [{ label: "常驻语音唤醒", type: "checkbox", checked: this.wakeWord.enabled,
         click: item => this.setWakeEnabled(item.checked) }] : []),
       { type: "separator" },
-      { label: "伙伴控制台…", click: this.showPanel },
+      { label: "伙伴控制台…", click: () => this.showPanel() },
+      { label: "设置与权限…", click: () => this.showPanel("controls") },
       { label: "摄像头互动…", click: this.showCamera },
       { label: '伙伴与聊天显示屏', submenu: displayItems },
       {
@@ -408,7 +424,159 @@ class DesktopHost {
       { type: "separator" },
       { label: "退出 BoxAgent", click: () => this.app.quit() },
     ]);
-    this.tray.setContextMenu(this.menu);
+    if (process.platform !== "darwin") {
+      this.tray.setContextMenu(this.menu);
+    }
+    this.sendTrayMenu();
+  }
+  trayMenuModel() {
+    const state = this.displayState();
+    const displayEnabled = Boolean(this.current?.ready) && !this.pending && !this.loading;
+    const { voice, lol_companion_enabled: lol, game_companion_enabled: wuwa,
+      game_companion_available: wuwaAvailable } = this.state;
+    const { online } = this.client;
+    const voiceActive = voice === "ready" || voice === "connecting";
+    const gameReady = Boolean(online) && !["connecting", "stopping"].includes(voice);
+    return {
+      title: this.snapshot.name || "BoxAgent",
+      items: [
+        { id: "toggle-voice", label: voiceActive ? "结束语音" : "开启语音", enabled: Boolean(online) && voice !== "stopping", active: voiceActive },
+        { id: "toggle-lol", label: lol ? "退出 LoL 陪玩" : "开启 LoL 陪玩", enabled: gameReady, active: Boolean(lol) },
+        ...(wuwaAvailable ? [{ id: "toggle-wuwa", label: wuwa ? "退出鸣潮陪玩" : "开启鸣潮陪玩", enabled: gameReady, active: Boolean(wuwa) }] : []),
+        ...(this.wakeWord ? [{ id: "toggle-wake", label: "常驻语音唤醒", type: "checkbox", checked: Boolean(this.wakeWord.enabled), enabled: true }] : []),
+        { type: "separator" },
+        { id: "show-panel", label: "伙伴控制台…", enabled: true },
+        { id: "show-controls", label: "设置与权限…", enabled: true },
+        { id: "show-camera", label: "摄像头互动…", enabled: true },
+        {
+          id: "displays",
+          type: "submenu",
+          label: "伙伴与聊天显示屏",
+          items: [
+            { id: "profile:desktop", label: "桌宠", type: "radio", checked: state.display_profile === "desktop", enabled: displayEnabled },
+            { id: "profile:hardware", label: "无触屏硬件", type: "radio", checked: state.display_profile === "hardware", enabled: displayEnabled },
+            ...(state.display_profile === "hardware" && state.active_display_profile === "desktop"
+              ? [{ type: "hint", label: "选择副屏后启用硬件展示" }] : []),
+            { type: "separator" },
+            { id: "display:auto", label: "随拖动切换屏幕", type: "radio", checked: state.selected_display_id === null, enabled: displayEnabled },
+            ...state.displays.map(display => ({
+              id: `display:${display.id}`,
+              label: `${display.primary ? "主屏" : "副屏"} · ${display.label}`,
+              type: "radio",
+              checked: state.selected_display_id === display.id,
+              enabled: displayEnabled,
+            })),
+            ...(state.displays.length < 2 ? [{ type: "hint", label: "未检测到扩展副屏" }] : []),
+          ],
+        },
+        { id: "new-session", label: "新建会话…", enabled: true },
+        { type: "separator" },
+        { id: "quit", label: "退出 BoxAgent", enabled: true, danger: true },
+      ],
+    };
+  }
+  ensureTrayMenu() {
+    if (this.trayMenu && !this.trayMenu.isDestroyed()) return this.trayMenu;
+    this.trayMenu = this.createWindow(
+      {
+        width: 248,
+        height: this.trayMenuHeight,
+        acceptFirstMouse: true,
+        hasShadow: true,
+        title: "BoxAgent · 菜单",
+      },
+      "tray-menu",
+    );
+    this.trayMenu.setAlwaysOnTop(true, "screen-saver", 1);
+    this.trayMenu.webContents.on("did-finish-load", () => {
+      this.trayMenuReady = true;
+      this.sendTrayMenu();
+    });
+    this.trayMenu.on("close", (event) => {
+      if (!this.closed) {
+        event.preventDefault();
+        this.hideTrayMenu();
+      }
+    });
+    this.trayMenu.on("blur", () => {
+      if (!this.closed) this.hideTrayMenu();
+    });
+    return this.trayMenu;
+  }
+  sendTrayMenu() {
+    if (this.trayMenu && !this.trayMenu.isDestroyed()) {
+      this.trayMenu.webContents.send("desktop:tray-menu", this.trayMenuModel());
+    }
+  }
+  positionTrayMenu(bounds = this.trayAnchorBounds) {
+    if (!this.trayMenu || this.trayMenu.isDestroyed()) return null;
+    const hasPoint = bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y);
+    const display = hasPoint
+      ? screen.getDisplayNearestPoint({ x: Math.round(bounds.x), y: Math.round(bounds.y) })
+      : screen.getPrimaryDisplay();
+    const frame = trayPopoverFrame(bounds, { width: 248, height: this.trayMenuHeight }, display.bounds);
+    this.geometry.setBounds(this.trayMenu, frame);
+    return frame;
+  }
+  hideTrayMenu() {
+    if (this.trayMenu && !this.trayMenu.isDestroyed() && this.trayMenu.isVisible()) {
+      this.trayMenuClosedAt = Date.now();
+      this.trayMenu.hide();
+    }
+  }
+  resizeTrayMenu(sender, height) {
+    if (!this.trayMenu || this.trayMenu.isDestroyed() || this.trayMenu.webContents.id !== sender.id) return;
+    if (!Number.isFinite(height)) return;
+    const nextHeight = Math.max(120, Math.min(620, Math.ceil(height)));
+    if (nextHeight === this.trayMenuHeight) return;
+    this.trayMenuHeight = nextHeight;
+    this.positionTrayMenu();
+  }
+  executeTrayAction(id) {
+    if (typeof id !== "string" || !id) return;
+    this.hideTrayMenu();
+    if (id === "toggle-voice") { this.quickControl("toggle_voice"); return; }
+    if (id === "toggle-lol") {
+      this.quickControl("set_companion_session", { game: "lol", enabled: !this.state.lol_companion_enabled });
+      return;
+    }
+    if (id === "toggle-wuwa") {
+      this.quickControl("set_companion_session", { game: "wuwa", enabled: !this.state.game_companion_enabled });
+      return;
+    }
+    if (id === "toggle-wake") { this.setWakeEnabled(!this.wakeWord?.enabled); return; }
+    if (id === "show-panel") { this.showPanel(); return; }
+    if (id === "show-controls") { this.showPanel("controls"); return; }
+    if (id === "show-camera") { this.showCamera(); return; }
+    if (id === "profile:desktop") { this.changeDisplayProfileFromMenu("desktop"); return; }
+    if (id === "profile:hardware") { this.changeDisplayProfileFromMenu("hardware"); return; }
+    if (id === "display:auto") { this.changeDisplayFromMenu(null); return; }
+    if (id.startsWith("display:")) { this.changeDisplayFromMenu(id.slice("display:".length)); return; }
+    if (id === "new-session") {
+      this.showBubble();
+      this.bubble.webContents.send("desktop:new-session");
+      return;
+    }
+    if (id === "quit") { this.app.quit(); }
+  }
+  showTrayMenu(bounds) {
+    this.updateMenu();
+    if (process.platform !== "darwin") {
+      if (this.menu) this.tray?.popUpContextMenu?.(this.menu);
+      return;
+    }
+    if (this.trayMenu && !this.trayMenu.isDestroyed() && this.trayMenu.isVisible()) {
+      this.hideTrayMenu();
+      return;
+    }
+    if (Date.now() - this.trayMenuClosedAt < 220) return;
+    this.ensureTrayMenu();
+    this.trayAnchorBounds = bounds || null;
+    const frame = this.positionTrayMenu(bounds);
+    this.sendTrayMenu();
+    this.trayMenu.showInactive();
+    if (frame) this.geometry.setBounds(this.trayMenu, frame);
+    this.trayMenu.focus?.();
   }
   placePet(pet, display, center = false) {
     if (this.closed || !avatarWindowsOpen(pet)) return;

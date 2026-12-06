@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const { targetDisplay, petAnchor, petPlacement, displayBubbleFrame } = require('../desktop/displays.cjs');
-const { bubbleFrame } = require('../desktop/layout.cjs');
+const { bubbleFrame, trayPopoverFrame } = require('../desktop/layout.cjs');
 const sourceFile = path.join(__dirname, '../desktop/host.cjs');
 const localRequire = createRequire(sourceFile);
 
@@ -55,12 +55,17 @@ async function fixture(t, { preference, position, initialScale = 1, engineOnline
       super();
       this.bounds = { x: 600, y: 300, ...options };
       this.visible = false;
+      this.focused = false;
       this.webContents = new EventEmitter();
       this.webContents.id = windows.length + 1;
-      this.webContents.send = () => {};
+      this.webContents.sent = [];
+      this.webContents.send = (channel, payload) => {
+        this.webContents.sent.push([channel, payload]);
+      };
+      this.options = options;
       windows.push(this);
     }
-    loadFile() { return Promise.resolve(); }
+    loadFile(file) { this.loadedFile = file; return Promise.resolve(); }
     getBounds() {
       if (this.destroyed) throw new TypeError('Object has been destroyed');
       const { x, y, width, height } = this.bounds;
@@ -68,26 +73,28 @@ async function fixture(t, { preference, position, initialScale = 1, engineOnline
     }
     setBounds(bounds) { Object.assign(this.bounds, bounds); }
     setPosition(x, y) { Object.assign(this.bounds, { x, y }); }
-    setVisibleOnAllWorkspaces() {}
+    setVisibleOnAllWorkspaces(visible, options) { this.workspaceOptions = { visible, options }; }
     setAlwaysOnTop(active, level, offset) { this.topLevel = [active, level, offset]; }
     setSimpleFullScreen(value) { this.simpleFullScreen = value; }
     isSimpleFullScreen() { return Boolean(this.simpleFullScreen); }
     setIgnoreMouseEvents(ignore) { this.ignoreMouseEvents = ignore; }
     showInactive() { this.visible = true; }
-    hide() { this.visible = false; }
+    focus() { this.focused = true; }
+    hide() { this.visible = false; this.focused = false; }
     isVisible() { return this.visible; }
     isDestroyed() { return Boolean(this.destroyed); }
     destroy() { this.destroyed = true; this.emit('closed'); }
     static getFocusedWindow() { return null; }
   }
-  class Tray extends EventEmitter { setToolTip() {} setContextMenu(menu) { this.menu = menu; } destroy() {} }
+  class Tray extends EventEmitter { setToolTip() {} setContextMenu(menu) { this.menu = menu; } popUpContextMenu(menu) { this.popped = menu; } destroy() {} }
+  const popupCalls = [];
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(sourceFile, 'utf8'), { module, __dirname: path.dirname(sourceFile), console,
     process: { platform: 'darwin' },
     setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
     require(name) { return name === 'electron' ? { BrowserWindow: FakeWindow, screen, Tray,
       nativeImage: { createFromPath: () => ({ setTemplateImage() {} }) },
-      Menu: { buildFromTemplate: items => ({ items, popup() {} }) },
+      Menu: { buildFromTemplate: items => ({ items, popup(options) { popupCalls.push(options); } }) },
       globalShortcut: { register: () => true, unregisterAll() {} }, Notification: { isSupported: () => false },
     } : localRequire(name); },
   });
@@ -112,7 +119,7 @@ async function fixture(t, { preference, position, initialScale = 1, engineOnline
   await host.report(host.pending.window.webContents, { type: 'ready' });
   await starting;
   host.showBubble();
-  return { host, screen, data, calls };
+  return { host, screen, data, calls, popupCalls };
 }
 
 test('desktop startup restores Engine state after the ready event was already emitted', async t => {
@@ -412,7 +419,7 @@ test('menu controls start an explicit companion session and wake stays opt-in', 
   assert.equal(host.wakeWord.enabled, false);
   const commands = [];
   host.client.request = async (method, params) => { commands.push({ method, params }); };
-  const find = label => host.tray.menu.items.find(item => item.label === label);
+  const find = label => host.menu.items.find(item => item.label === label);
   await find('开启语音').click();
   await find('开启 LoL 陪玩').click();
   assert.deepEqual(JSON.parse(JSON.stringify(commands)), [
@@ -426,6 +433,93 @@ test('menu controls start an explicit companion session and wake stays opt-in', 
   assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'voice-preferences.json'), 'utf8')).wakeEnabled, true);
   find('常驻语音唤醒').click({ checked: false });
   assert.equal(host.wakeWord.enabled, false);
+});
+
+test('tray menu opens a fullscreen-capable panel popover on macOS and executes actions', async t => {
+  const { host, screen, popupCalls, data } = await fixture(t);
+  const shown = [];
+  let cameraCalls = 0;
+  let quitCalls = 0;
+  const commands = [];
+  host.showPanel = (...args) => shown.push(args);
+  host.showCamera = () => { cameraCalls += 1; };
+  host.app.quit = () => { quitCalls += 1; };
+  host.client.request = async (method, params) => { commands.push({ method, params }); };
+
+  const find = label => host.menu.items.find(item => item.label === label);
+  find('伙伴控制台…').click({ label: '伙伴控制台…' });
+  find('设置与权限…').click({ label: '设置与权限…' });
+  assert.deepEqual(shown, [[], ['controls']]);
+
+  // On macOS, static setContextMenu stays unbound; tray click/right-click open a screen-saver panel popover.
+  assert.equal(host.tray.menu, undefined);
+  const anchored = trayPopoverFrame({ x: 1380, y: 0, width: 24, height: 30 }, { width: 248, height: 320 }, screen.displays[0].bounds);
+  inside(anchored, screen.displays[0].bounds);
+  const secondaryAnchored = trayPopoverFrame({ x: -10, y: -200, width: 24, height: 30 }, { width: 248, height: 320 }, screen.displays[1].bounds);
+  inside(secondaryAnchored, screen.displays[1].bounds);
+
+  host.tray.emit('click', {}, { x: 1200, y: 0, width: 24, height: 30 });
+  assert.equal(popupCalls.length, 0);
+  assert.ok(host.trayMenu);
+  assert.equal(host.trayMenu.isVisible(), true);
+  assert.equal(host.trayMenu.options.type, 'panel');
+  assert.equal(host.trayMenu.options.acceptFirstMouse, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(host.trayMenu.topLevel)), [true, 'screen-saver', 1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(host.trayMenu.workspaceOptions)), {
+    visible: true,
+    options: { visibleOnFullScreen: true, skipTransformProcessType: true },
+  });
+  inside(host.trayMenu.getBounds(), screen.displays[0].bounds);
+  assert(host.trayMenu.loadedFile.endsWith('tray-menu.html'));
+
+  const sentMenus = () => host.trayMenu.webContents.sent.filter(([channel]) => channel === 'desktop:tray-menu').map(([, payload]) => payload);
+  assert.ok(sentMenus().length >= 1);
+  const model = sentMenus().at(-1);
+  assert.equal(model.items.find(item => item.id === 'toggle-voice').label, '开启语音');
+  const displaysSub = model.items.find(item => item.id === 'displays');
+  assert(displaysSub.items.some(item => item.id === 'display:2' && item.label.includes('Display 2')));
+
+  // Clicking tray again closes the visible popover; blur also hides with a short debounce.
+  host.tray.emit('right-click', {}, { x: 1200, y: 0, width: 24, height: 30 });
+  assert.equal(host.trayMenu.isVisible(), false);
+
+  // Immediately clicking right after blur-close does not double-reopen; after debounce it reopens.
+  host.trayMenuClosedAt = Date.now() - 500;
+  host.tray.emit('click', {}, { x: -120, y: -200, width: 24, height: 30 });
+  assert.equal(host.trayMenu.isVisible(), true);
+  inside(host.trayMenu.getBounds(), screen.displays[1].bounds);
+
+  host.resizeTrayMenu(host.trayMenu.webContents, 410);
+  assert.equal(host.trayMenu.getBounds().height, 410);
+  inside(host.trayMenu.getBounds(), screen.displays[1].bounds);
+
+  host.trayMenu.emit('blur');
+  assert.equal(host.trayMenu.isVisible(), false);
+
+  // Live state refresh updates tray menu payload.
+  host.trayMenuClosedAt = 0;
+  host.tray.emit('click', {}, { x: 1200, y: 0, width: 24, height: 30 });
+  host.stateChanged({ voice: 'ready' });
+  assert.equal(sentMenus().at(-1).items.find(item => item.id === 'toggle-voice').label, '结束语音');
+
+  // Execute actions from the popover.
+  host.executeTrayAction('toggle-voice');
+  assert.equal(host.trayMenu.isVisible(), false);
+  host.executeTrayAction('toggle-wake');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'voice-preferences.json'), 'utf8')).wakeEnabled, true);
+  host.executeTrayAction('show-panel');
+  host.executeTrayAction('show-controls');
+  host.executeTrayAction('show-camera');
+  host.executeTrayAction('profile:hardware');
+  host.executeTrayAction('display:2');
+  assert.equal(host.displayState().pet_display_id, '2');
+  host.executeTrayAction('new-session');
+  assert(host.bubble.webContents.sent.some(([channel]) => channel === 'desktop:new-session'));
+  host.executeTrayAction('quit');
+  assert.equal(cameraCalls, 1);
+  assert.equal(quitCalls, 1);
+  assert.equal(commands[0].method, 'toggle_voice');
+  assert.deepEqual(shown, [[], ['controls'], [], ['controls']]);
 });
 
 test('portrait rotation, negative coordinates and scale changes preserve full viewport', async t => {

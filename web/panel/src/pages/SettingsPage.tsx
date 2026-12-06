@@ -30,7 +30,7 @@ export function SettingsOverview({ runtime, navigate }: { runtime: RuntimeState;
       id: 'controls',
       symbol: 'settings',
       title: t('语音与桌面'),
-      description: t('管理麦克风、屏幕总结、小窗和退出。'),
+      description: t('管理权限、麦克风、屏幕总结、小窗和退出。'),
       caption: t(
         '语音{0} · 屏幕总结{1}',
         runtime.voice === 'off' ? t('关闭') : t('开启'),

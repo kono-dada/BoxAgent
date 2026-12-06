@@ -78,6 +78,54 @@ export interface MemoryGraph {
     matched_count?: number;
   };
 }
+export interface ActivationNode {
+  id: string;
+  type: string;
+  content: string;
+  timestamp: string | null;
+  source: string | null;
+  dia_id: string | null;
+  speaker: string | null;
+  hop: number | null;
+  score: number | null;
+  graph_rank: number | null;
+  is_seed: boolean;
+  in_graph_top_k: boolean;
+  in_support: boolean;
+  in_context: boolean;
+  path: string[];
+  metadata?: RecordData;
+}
+export interface ActivationEdge {
+  id: string;
+  source: string;
+  target: string;
+  relation: string;
+  hop: number;
+  score: number | null;
+}
+export interface MemoryActivation {
+  activation_id: string;
+  occurred_at: number;
+  query: string;
+  mode: string;
+  consumer: string;
+  status: string;
+  depth: number;
+  stopping_decision: string;
+  latency_ms: number;
+  support_ms: number;
+  top_k: number;
+  graph_node_count: number;
+  graph_edge_count: number;
+  seed_ids: string[];
+  visited_ids: string[];
+  graph_selected_ids: string[];
+  support_ids: string[];
+  context_ids: string[];
+  nodes: ActivationNode[];
+  edges: ActivationEdge[];
+}
 export interface Bridge {
   request<T = unknown>(method: string, params?: RecordData): Promise<T>;
 }
@@ -228,13 +276,37 @@ export interface RunData {
   session_id: string;
   items: RunRecord[];
 }
+export interface SystemPermissionsSnapshot {
+  microphone: string;
+  speech: string;
+  screen: string;
+  accessibility: boolean;
+}
+export interface LocalPermissionsState {
+  supported: boolean;
+  permissions?: SystemPermissionsSnapshot;
+}
+export interface TrayMenuLeafItem {
+  id?: string;
+  label?: string;
+  type?: "normal" | "checkbox" | "radio" | "separator" | "hint" | "submenu";
+  enabled?: boolean;
+  checked?: boolean;
+  active?: boolean;
+  danger?: boolean;
+  items?: TrayMenuLeafItem[];
+}
+export interface TrayMenuModel {
+  title?: string;
+  items?: TrayMenuLeafItem[];
+}
 export interface PanelBridge extends Bridge {
   openSetup?(): void;
   errors(): Promise<RecordData[]>;
   onState(callback: (state: RuntimeState) => void): () => void;
   onCamera(callback: (state: CameraSnapshot) => void): () => void;
   onEvent(
-    callback: (event: { type: string; state?: RuntimeState }) => void,
+    callback: (event: { type: string; state?: RuntimeState; activation?: MemoryActivation }) => void,
   ): () => void;
   onDesktop(
     callback: (
@@ -247,6 +319,9 @@ export interface PanelBridge extends Bridge {
     callback: (value: { kind: string; velocity: number[] }) => void,
   ): () => void;
   onNewSession(callback: () => void): () => void;
+  onPermissions?(callback: (state: LocalPermissionsState) => void): () => void;
+  onNavigate?(callback: (view: string) => void): () => void;
+  onTrayMenu?(callback: (model: TrayMenuModel) => void): () => void;
   desktopAction(action: string, params?: unknown): void;
   onDiagnostic(callback: (message: string) => void): () => void;
 }

@@ -50,7 +50,14 @@ class WakeWord {
       diagnostic = (diagnostic + chunk).slice(-512);
     });
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line === "wake") detected = true;
+      if (line === "wake") {
+        detected = true;
+      } else if (line.startsWith("input:")) {
+        try {
+          const info = JSON.parse(line.slice("input:".length));
+          this.onDiagnostic({ event: "listener.input", ...info });
+        } catch { /* Malformed diagnostic lines must not disrupt wake detection. */ }
+      }
     });
     child.on("error", error => { diagnostic = error.message; });
     child.on("close", (code, signal) => {

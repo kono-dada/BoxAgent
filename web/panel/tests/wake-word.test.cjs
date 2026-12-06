@@ -1,5 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { WakeWord } = require('../desktop/wake-word.cjs');
@@ -53,4 +57,111 @@ test('starting a voice session cancels a queued wake restart', () => {
   assert.equal(children.length, 1);
   listener.sync(true);
   assert.equal(children.length, 2);
+});
+
+test('WakeWord forwards input device selection diagnostics without triggering wake', async () => {
+  let woken = 0;
+  const children = [], diagnostics = [];
+  const listener = new WakeWord({
+    onError() {},
+    onWake() { woken += 1; },
+    onDiagnostic: event => diagnostics.push(event),
+    spawnListener() {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => { child.killed = true; };
+      children.push(child);
+      return child;
+    },
+  });
+  listener.setName('书书');
+  listener.sync(true);
+  children[0].pid = 202;
+  children[0].emit('spawn');
+  children[0].stdout.write('input:{"deviceId":42,"name":"MacBook Air麦克风","transport":"builtin","avoidedBluetooth":true,"fallbackToDefault":false}\n');
+  children[0].stdout.write('input:{malformed\n');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(woken, 0);
+  assert.deepEqual(diagnostics, [
+    { event: 'listener.started', pid: 202 },
+    {
+      event: 'listener.input',
+      deviceId: 42,
+      name: 'MacBook Air麦克风',
+      transport: 'builtin',
+      avoidedBluetooth: true,
+      fallbackToDefault: false,
+    },
+  ]);
+});
+
+test('macOS wake listener input selector avoids Bluetooth without changing non-Bluetooth defaults', { skip: process.platform !== 'darwin' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxagent-wake-test-'));
+  const binary = path.join(dir, 'BoxAgentWakeListener');
+  const swiftSource = path.join(__dirname, '../scripts/wake-listener.swift');
+  const swiftArgs = process.arch === 'arm64'
+    ? ['-target', 'arm64-apple-macos14.0', swiftSource, '-o', binary]
+    : [swiftSource, '-o', binary];
+  try {
+    execFileSync('/usr/bin/swiftc', swiftArgs, { encoding: 'utf8' });
+
+    const selectInput = payload => JSON.parse(execFileSync(binary, ['--select-input-json'], {
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+    }));
+
+    assert.deepEqual(selectInput({
+      devices: [
+        { id: 10, name: 'AirPods Pro', transport: 'bluetooth', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 20, name: '“LeonIphone”的麦克风', transport: 'unknown', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 30, name: 'BlackHole 2ch', transport: 'virtual', isDefault: false, isAlive: true, inputChannels: 2, isMuted: false },
+        { id: 40, name: 'MacBook Air麦克风', transport: 'builtin', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+      ],
+    }), { avoidedBluetooth: true, selectedId: 40, selectedName: 'MacBook Air麦克风' });
+
+    assert.deepEqual(selectInput({
+      devices: [
+        { id: 10, name: 'AirPods Pro', transport: 'bluetooth', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 40, name: 'MacBook Air麦克风', transport: 'builtin', isDefault: false, isAlive: true, inputChannels: 1, isMuted: true },
+        { id: 50, name: 'USB Condenser Mic', transport: 'usb', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 60, name: 'iPhone Continuity', transport: 'continuity', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+      ],
+    }), { avoidedBluetooth: true, selectedId: 50, selectedName: 'USB Condenser Mic' });
+
+    assert.deepEqual(selectInput({
+      devices: [
+        { id: 11, name: 'BLE Headset', transport: 'bluetooth-le', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 20, name: 'iPhone Mic', transport: 'unknown', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 30, name: 'BlackHole 2ch', transport: 'virtual', isDefault: false, isAlive: true, inputChannels: 2, isMuted: false },
+      ],
+    }), { avoidedBluetooth: false, selectedId: null, selectedName: null });
+
+    assert.deepEqual(selectInput({
+      devices: [
+        { id: 50, name: 'EarPods麦克风', transport: 'usb', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 40, name: 'MacBook Air麦克风', transport: 'builtin', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+      ],
+    }), { avoidedBluetooth: false, selectedId: null, selectedName: null });
+
+    assert.deepEqual(selectInput({
+      devices: [
+        { id: 40, name: 'MacBook Air麦克风', transport: 'builtin', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+      ],
+    }), { avoidedBluetooth: false, selectedId: null, selectedName: null });
+
+    assert.deepEqual(selectInput({
+      avoidBluetooth: false,
+      devices: [
+        { id: 10, name: 'AirPods Pro', transport: 'bluetooth', isDefault: true, isAlive: true, inputChannels: 1, isMuted: false },
+        { id: 40, name: 'MacBook Air麦克风', transport: 'builtin', isDefault: false, isAlive: true, inputChannels: 1, isMuted: false },
+      ],
+    }), { avoidedBluetooth: false, selectedId: null, selectedName: null });
+
+    const live = JSON.parse(execFileSync(binary, ['--describe-input'], { encoding: 'utf8' }));
+    assert.equal(Array.isArray(live.devices), true);
+    assert.equal(typeof live.avoidedBluetooth, 'boolean');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

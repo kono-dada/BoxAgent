@@ -128,6 +128,28 @@ function clampFrames(frames, area) {
   }, area);
   return frames.map(frame => ({ ...frame, x: frame.x + group.x - x, y: frame.y + group.y - y }));
 }
+function trayPopoverFrame(bounds, size, displayBounds) {
+  const margin = 8;
+  const width = Math.round(size.width);
+  const height = Math.round(size.height);
+  const hasAnchor = bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y);
+  const rawX = hasAnchor
+    ? Math.round(bounds.x + (Number.isFinite(bounds.width) ? bounds.width : 0) / 2 - width / 2)
+    : displayBounds.x + displayBounds.width - width - 12;
+  const rawY = hasAnchor
+    ? Math.max(Math.round(bounds.y + (Number.isFinite(bounds.height) ? bounds.height : 0) + 6), displayBounds.y + 32)
+    : displayBounds.y + 32;
+  const minX = displayBounds.x + margin;
+  const maxX = Math.max(minX, displayBounds.x + displayBounds.width - width - margin);
+  const minY = displayBounds.y + margin;
+  const maxY = Math.max(minY, displayBounds.y + displayBounds.height - height - margin);
+  return {
+    x: Math.round(Math.max(minX, Math.min(rawX, maxX))),
+    y: Math.round(Math.max(minY, Math.min(rawY, maxY))),
+    width,
+    height,
+  };
+}
 module.exports = {
   DESKTOP_CHAT_SIZE,
   clampFrame,
@@ -136,6 +158,7 @@ module.exports = {
   scalePetCrop,
   bubbleFrame,
   taskFrame,
+  trayPopoverFrame,
   linkedFrames,
   clampFrames,
   presentation,
