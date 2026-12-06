@@ -39,6 +39,7 @@ from boxagent.domain.interaction.service import (
     _TurnPreparation,
 )
 from boxagent.domain.memory.contracts import BackendRecord, MemoryUnavailable
+from boxagent.domain.memory.evidence import ordered_recall_sources
 from boxagent.domain.memory.policy import require_memory_ids
 from boxagent.domain.memory.service import MemoryRecall
 from boxagent.domain.memory.visual import requests_visual_memory
@@ -498,11 +499,15 @@ class BoxAgentApplication:
     async def remember_memory(self, content: object, *, source: str = "explicit") -> BackendRecord:
         return await self.memory.remember(content, source=source)
 
-    async def recall_memory(self, query: object, *, top_k: int = 5) -> dict[str, object]:
+    async def recall_memory(self, query: object, *, top_k: int | None = None) -> dict[str, object]:
         return dict(await self.memory.recall(query, top_k=top_k))
 
     async def memory_evidence(self, memory_id: str) -> dict[str, Any]:
         return await self.memory.visual_evidence(memory_id)
+
+    def memory_activation(self) -> dict[str, Any] | None:
+        activation = self.memory.last_activation()
+        return dict(activation) if activation is not None else None
 
     async def _context_events(self, session_id: str) -> tuple[list[LedgerEvent], str]:
         """Prefer the live ledger; fall back to trace reconstruction for old Sessions."""
@@ -1065,6 +1070,11 @@ class BoxAgentApplication:
                     "message": recall["message"],
                     "memories": recall["memories"],
                 }
+                if support := recall.get("supporting_memories"):
+                    public["memories"] = ordered_recall_sources(
+                        recall["memories"], support, recall.get("trace", {}).get("source_order"))
+                if "grounding" in recall:
+                    public["grounding"] = recall["grounding"]
                 if data.get("look_at_source") is True:
                     selected = next((item for item in recall["memories"]
                                      if (item.get("metadata") or {}).get("evidence_id")), None)
@@ -1073,7 +1083,9 @@ class BoxAgentApplication:
                             selected["id"], data["query"]
                         )
                 public["speech_guidance"] = (
-                    "只用一两句回答过去的经历，不念记忆ID；用户原话、画面观察、未确认推断不能混淆。"
+                    "用检索原文回答。涉及多条记忆时核对人物、事件和时间。"
+                    "候选 ID 仍可用于查看和删除。只用一两句，不念 ID。"
+                    "区分用户原话、画面观察和推断。"
                 )
                 return public
             if name == "forget_memory":

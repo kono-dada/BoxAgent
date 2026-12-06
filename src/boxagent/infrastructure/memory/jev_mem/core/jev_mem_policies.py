@@ -1,11 +1,39 @@
 """Typed System-One decisions; graph nodes and edges remain MAGMA objects."""
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timezone
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
-import numpy as np
-
+from .entity_extraction import normalize_speaker_name, speaker_names_for_node
 from .graph_db import EventNode, Link, LinkType, NodeType
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike
+
+    from .jev_client import JevClient, ProbabilityResult
+    from .jev_mem_config import JevMemConfig
+    from .trg_memory import TemporalResonanceGraphMemory
+
+
+_AGGREGATION_QUERY = re.compile(
+    r"\b(?:what|which)\s+(?:other\s+)?"
+    r"(?:activities|things|events|places|hobbies|interests|books|movies|bands|"
+    r"artists|songs|foods|dishes|sports|projects|trips|jobs|animals|pets|gifts|"
+    r"items|skills|classes|friends|countries|cities)\b"
+    r"|\b(?:all|list|kinds of|types of|how many)\b"
+    r"|\b(?:has|have|did)\s+\S+(?:\s+\S+){0,3}\s+"
+    r"(?:done|visited|read|attended|seen|tried|joined|made|played|painted|"
+    r"participated|worked|met|traveled|camped|collected)\b"
+    r"|哪些|做过什么|去过哪|都有什么|一共|列举|参加过",
+    re.IGNORECASE,
+)
+
+
+def is_aggregation_query(question: str) -> bool:
+    """Detect enumeration intent using only the question text."""
+    return _AGGREGATION_QUERY.search(question) is not None
 
 
 @dataclass(frozen=True)
@@ -15,11 +43,21 @@ class MemoryAdmission:
     importance: float
     novelty: float
     redundancy: float
+    recallable_evidence: float = 0.0
+    factual_evidence: float = 0.0
+    current_only: float = 0.0
+    one_off_request: float = 0.0
 
-    def score(self, weights):
+    def score(self, weights: tuple[float, float, float, float]) -> float:
+        # A reliable duplicate or current-turn classification blocks an automatic write.
+        if self.redundancy >= 0.80 or self.current_only >= 0.75:
+            return 0.0
+        if self.one_off_request >= 0.75 and self.factual_evidence < 0.80:
+            return 0.0
         a, b, c, d = weights
         utility = (a * self.future_utility + b * self.importance + c * self.novelty) / (a + b + c)
-        return self.should_store * max(0.0, utility - d * self.redundancy)
+        weighted = self.should_store * max(0.0, utility - d * self.redundancy)
+        return max(weighted, self.recallable_evidence)
 
 
 @dataclass(frozen=True)
@@ -40,7 +78,7 @@ class GraphNeeds:
     recency_importance: float
 
 
-def timestamp_value(timestamp):
+def timestamp_value(timestamp: datetime | None) -> float | None:
     """Normalize legacy naive dates as UTC for consistent ordering."""
     if timestamp is None:
         return None
@@ -71,57 +109,92 @@ def is_retrievable_node(node):
     }
 
 
-def cosine(left, right):
+def cosine(left: "ArrayLike | None", right: "ArrayLike | None") -> float:
     if left is None or right is None:
         return 0.0
+    import numpy as np
+
     a, b = np.asarray(left).reshape(-1), np.asarray(right).reshape(-1)
     norm = np.linalg.norm(a) * np.linalg.norm(b)
     return float(np.clip(np.dot(a, b) / norm, 0, 1)) if norm else 0.0
 
 
-def find_candidates(trg, node, top_k):
-    """Bound the Jev candidate set using existing vector, keyword, entity and time signals."""
-    ranked = {}
+def _entity_strings(node: EventNode) -> set[str]:
+    values = node.attributes.get("entities", [])
+    if not isinstance(values, (list, tuple, set)):
+        return set()
+    return {value for value in values if isinstance(value, str) and value.strip()}
+
+
+def _shares_entity(
+    entities: set[str], speakers: set[str], other: EventNode, *, speaker_aware: bool,
+) -> bool:
+    exact = entities & _entity_strings(other)
+    if not exact or not speaker_aware:
+        return bool(exact)
+    excluded = speakers | speaker_names_for_node(other.attributes, other.content_narrative)
+    return any(normalize_speaker_name(entity) not in excluded for entity in exact)
+
+
+def find_candidates(
+    trg: "TemporalResonanceGraphMemory", node: EventNode, top_k: int, *,
+    speaker_aware_entity_gating: bool = True,
+) -> list[EventNode]:
+    """Bound the Jev candidate set using vector, keyword, entity and time signals."""
+    vector_scores: dict[str, float] = {}
     if node.embedding_vector is not None:
+        import numpy as np
+
         for node_id, _, _ in trg.vector_db.search(np.asarray(node.embedding_vector), k=top_k):
             candidate = trg.graph_db.get_node(node_id)
             if candidate is not None:
-                ranked[node_id] = 2.0 * cosine(node.embedding_vector, candidate.embedding_vector)
-    entities = set(node.attributes.get("entities", []))
+                vector_scores[node_id] = 2.0 * cosine(node.embedding_vector, candidate.embedding_vector)
+    entities = _entity_strings(node)
+    speakers = (
+        speaker_names_for_node(node.attributes, node.content_narrative)
+        if speaker_aware_entity_gating else set()
+    )
     keywords = set(trg.keyword_enricher.extract_keywords(node.content_narrative))
     moment = timestamp_value(node.timestamp)
+    scored: list[tuple[float, EventNode]] = []
     for candidate in trg.graph_db.nodes.values():
-        if candidate.node_type != NodeType.EVENT or candidate.node_id == node.node_id:
+        if (not isinstance(candidate, EventNode) or candidate.node_type != NodeType.EVENT
+                or candidate.node_id == node.node_id):
             continue
-        score = ranked.get(candidate.node_id, 0.0)
-        score += 2.0 * bool(entities & set(candidate.attributes.get("entities", [])))
+        score = vector_scores.get(candidate.node_id, 0.0)
+        if _shares_entity(entities, speakers, candidate, speaker_aware=speaker_aware_entity_gating):
+            score += 2.0
         other_words = set(candidate.attributes.get("keywords", []))
         score += len(keywords & other_words) / max(1, len(keywords))
         other_time = timestamp_value(candidate.timestamp)
         if moment is not None and other_time is not None:
             score += 0.25 / (1 + abs(moment - other_time) / 86400)
-        ranked[candidate.node_id] = score
-    ids = sorted(ranked, key=lambda key: (-ranked[key], key))
-    return [trg.graph_db.get_node(key) for key in ids
-            if key != node.node_id and trg.graph_db.get_node(key).node_type == NodeType.EVENT][:top_k]
+        scored.append((score, candidate))
+    scored.sort(key=lambda entry: (-entry[0], entry[1].node_id))
+    return [candidate for _, candidate in scored[:top_k]]
 
 
 class WritePolicy:
-    def __init__(self, client, config):
-        self.client, self.config = client, config
+    def __init__(self, client: "JevClient", config: "JevMemConfig") -> None:
+        self.client = client
+        self.config = config
 
-    def memory_type(self, content):
+    def memory_type(self, content: str) -> MemoryTypeScores | None:
         """Classify an observation without asking whether it should be stored."""
         from .jev_questions import memory_type_questions
-        result = self.client.evaluate("memory_type", {"observation": content}, memory_type_questions(),
+        result: ProbabilityResult | None = self.client.evaluate(
+            "memory_type", {"observation": content}, memory_type_questions(),
             mock_values=dict(episodic=0.8, semantic=0.7, procedural=0.1,
                 preference=0.9 if any(w in content.lower() for w in (
                     "prefer", "like", "favorite", "喜欢", "偏好", "不吃", "不要")) else 0.1))
         return MemoryTypeScores(**result.values) if result is not None else None
 
-    def assess_observation(self, content, duplicate=False, recent_memories=None):
+    def assess_observation(
+        self, content: str, duplicate: bool = False,
+        recent_memories: list[dict[str, object]] | None = None,
+    ) -> tuple[MemoryAdmission, MemoryTypeScores] | None:
         """One shared-state request for admission and independent type scores."""
-        from .jev_questions import observation_questions
+        from .jev_questions import choice_fixture, observation_questions
         questions = observation_questions()
         # Upstream's whitespace-only heuristic rejects ordinary Chinese text,
         # where a full preference sentence often contains no spaces.  The
@@ -135,6 +208,9 @@ class WritePolicy:
                       or len(normalized) >= 12)
         mock = dict(should_store=0.95 if meaningful else 0.05, future_utility=0.9,
                     importance=0.8, novelty=0.0 if duplicate else 0.9, redundancy=float(duplicate),
+                    eligibility=choice_fixture(questions["eligibility"], "discard"),
+                    personal_fact=0.0, standing_preference=0.0, event_or_plan=0.0,
+                    current_only=float(not meaningful), one_off_request=0.0, fiction_or_quote_only=0.0,
                     episodic=0.8, semantic=0.7, procedural=0.1,
                     preference=0.9 if any(w in content.lower() for w in (
                         "prefer", "like", "favorite", "喜欢", "偏好", "不吃", "不要")) else 0.1)
@@ -142,43 +218,97 @@ class WritePolicy:
                                      "recent_memories": recent_memories or []}, questions, mock_values=mock)
         if result is None:
             return None
-        admission = MemoryAdmission(**{key: result.values[key] for key in MemoryAdmission.__dataclass_fields__})
+        values = result.values
+        eligibility = result.choices["eligibility"].probabilities["remember"]
+        factual_evidence = max(values["personal_fact"], values["event_or_plan"])
+        # Strong direct evidence can suffice. Otherwise look for agreement between
+        # the broad decision and a specific reason the turn is useful later.
+        direct_evidence = max(eligibility, factual_evidence)
+        corroborated_evidence = min(
+            max(eligibility, values["should_store"]),
+            max(factual_evidence, values["standing_preference"], values["future_utility"]),
+        )
+        strong_evidence = direct_evidence if direct_evidence >= 0.80 else 0.0
+        admission = MemoryAdmission(
+            should_store=values["should_store"], future_utility=values["future_utility"],
+            importance=values["importance"], novelty=values["novelty"], redundancy=values["redundancy"],
+            recallable_evidence=max(strong_evidence, corroborated_evidence),
+            factual_evidence=factual_evidence,
+            current_only=max(values["current_only"], values["fiction_or_quote_only"]),
+            one_off_request=values["one_off_request"],
+        )
         memory_type = MemoryTypeScores(**{key: result.values[key] for key in MemoryTypeScores.__dataclass_fields__})
         return admission, memory_type
 
-    def relations(self, node, candidates):
+    def relations(self, node: EventNode, candidates: Sequence[EventNode]) -> list[Link] | None:
         if not candidates:
             return []
         from .jev_questions import relation_questions
+
+        speaker_aware = self.config.speaker_aware_entity_gating
+        entities = _entity_strings(node)
+        speakers = (
+            speaker_names_for_node(node.attributes, node.content_narrative)
+            if speaker_aware else set()
+        )
+        exact_matches = [
+            _shares_entity(entities, speakers, other, speaker_aware=speaker_aware)
+            for other in candidates
+        ]
         questions, mock = {}, {}
-        for i, other in enumerate(candidates):
-            prefix = "pair_" + str(i) + "_"
-            exact_entities = set(node.attributes["entities"]) & set(other.attributes.get("entities", []))
-            prompts = relation_questions(i, infer_identity=not exact_entities)
-            for name, question in prompts.items():
+        for i, (other, exact) in enumerate(zip(candidates, exact_matches, strict=True)):
+            prefix = f"pair_{i}_"
+            for name, question in relation_questions(i, infer_identity=not exact).items():
                 key = prefix + name
                 questions[key] = question
                 mock[key] = cosine(node.embedding_vector, other.embedding_vector) if name == "semantic" else 0.0
-        result = self.client.evaluate("relations", {"new_memory": node_state(node),
-                                     "candidates": [node_state(n) for n in candidates]}, questions, mock_values=mock)
+        result: ProbabilityResult | None = self.client.evaluate(
+            "relations", {"new_memory": node_state(node), "candidates": [node_state(n) for n in candidates]},
+            questions, mock_values=mock,
+        )
         if result is None:
             return None
-        links = []
-        for i, other in enumerate(candidates):
-            prefix = "pair_" + str(i) + "_"
-            def add(kind, subtype, probability, reverse=False, origin="jev"):
-                if probability >= self.config.relation_threshold:
-                    source, target = (other, node) if reverse else (node, other)
-                    links.append(Link(source_node_id=source.node_id, target_node_id=target.node_id,
-                                      link_type=kind, properties={"sub_type": subtype, "confidence": probability,
-                                      "probability": probability}, metadata={"controller": "jev-mem", "origin": origin}))
+
+        links: list[Link] = []
+        entity_links: list[tuple[bool, float, Link]] = []
+        cap = self.config.max_entity_links_per_node
+        session_id = node.attributes.get("session_id")
+
+        def add(
+            source: str, target: str, kind: LinkType, subtype: str, probability: float,
+            origin: str, *, cross_session: bool = False,
+        ) -> None:
+            if not (probability >= self.config.relation_threshold):
+                return
+            link = Link(
+                source_node_id=source, target_node_id=target, link_type=kind,
+                properties={"sub_type": subtype, "confidence": probability, "probability": probability},
+                metadata={"controller": "jev-mem", "origin": origin},
+            )
+            if cap and kind == LinkType.ENTITY:
+                entity_links.append((cross_session, probability, link))
+            else:
+                links.append(link)
+
+        for i, (other, exact) in enumerate(zip(candidates, exact_matches, strict=True)):
+            prefix = f"pair_{i}_"
+            source, target = node.node_id, other.node_id
             values = result.values
-            add(LinkType.SEMANTIC, "RELATED_TO", values[prefix + "semantic"], origin=result.source)
-            add(LinkType.CAUSAL, "LEADS_TO", values[prefix + "causes"], origin=result.source)
-            add(LinkType.CAUSAL, "LEADS_TO", values[prefix + "caused_by"], reverse=True, origin=result.source)
-            exact = set(node.attributes["entities"]) & set(other.attributes.get("entities", []))
-            add(LinkType.ENTITY, "SHARED_ENTITY", 1.0 if exact else values[prefix + "entity"],
-                origin="exact_identifier" if exact else result.source)
+            add(source, target, LinkType.SEMANTIC, "RELATED_TO", values[prefix + "semantic"], result.source)
+            add(source, target, LinkType.CAUSAL, "LEADS_TO", values[prefix + "causes"], result.source)
+            add(target, source, LinkType.CAUSAL, "LEADS_TO", values[prefix + "caused_by"], result.source)
+            other_session = other.attributes.get("session_id")
+            add(
+                source, target, LinkType.ENTITY, "SHARED_ENTITY",
+                1.0 if exact else values[prefix + "entity"],
+                "exact_identifier" if exact else result.source,
+                cross_session=(
+                    session_id is not None and other_session is not None and session_id != other_session
+                ),
+            )
+
+        entity_links.sort(key=lambda item: (not item[0], -item[1]))
+        links.extend(link for _, _, link in entity_links[:cap])
         return links
 
 

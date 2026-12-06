@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Self
 
 from boxagent.core.paths import RESOURCE_ROOT as ROOT
+from boxagent.infrastructure.memory.system_one import ARK_BASE_URL
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,7 @@ def resolve_jev_mem_cache(data_dir: str | Path) -> Path:
     return legacy if legacy.exists() and not current.exists() else current
 
 
-DECISION_PROVIDERS = ("auto", "aliyun", "typesafe")
+DECISION_PROVIDERS = ("auto", "aliyun", "typesafe", "volcengine")
 
 
 def resolve_decision_model(
@@ -154,6 +155,7 @@ def resolve_decision_model(
     workspace_id: str,
     region: str,
     typesafe_key: str,
+    ark_key: str = "",
 ) -> tuple[str, str, str, str]:
     """Choose the System One decision service shared by memory and intent.
 
@@ -164,9 +166,12 @@ def resolve_decision_model(
     """
     provider = (provider or "auto").strip().lower()
     if provider not in DECISION_PROVIDERS:
-        raise ValueError("BOXAGENT_DECISION_PROVIDER 只支持 auto、aliyun 或 typesafe")
+        raise ValueError("BOXAGENT_DECISION_PROVIDER 只支持 auto、aliyun、typesafe 或 volcengine")
     if provider == "auto":
         provider = "aliyun" if dashscope_key and workspace_id else "typesafe"
+    if provider == "volcengine":
+        return (provider, ark_key, ARK_BASE_URL,
+                read_optional_setting("BOXAGENT_ARK_MODEL") or "doubao-seed-2-1-lite-260915")
     if provider == "aliyun":
         base_url = (f"https://{workspace_id}.{region}.maas.aliyuncs.com/compatible-mode"
                     if workspace_id else "")
@@ -194,7 +199,8 @@ def load_settings(*, log_dir: str | Path | None = None) -> Settings:
     decision = resolve_decision_model(
         provider=read_optional_setting("BOXAGENT_DECISION_PROVIDER"),
         dashscope_key=qwen_api_key, workspace_id=qwen_workspace_id,
-        region=qwen_region, typesafe_key=typesafe_api_key)
+        region=qwen_region, typesafe_key=typesafe_api_key,
+        ark_key=read_optional_secret("ARK_API_KEY"))
     return Settings(
         root=ROOT,
         data_dir=data,

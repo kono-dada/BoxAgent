@@ -139,7 +139,7 @@ class MemoryIngestionCoordinator:
         if target is None or not target.content:
             return self._empty_counts()
         result = await self._service.observe_user_message(
-            redact_memory_source(target.content),
+            target.content,
             session_id=job.session_id,
             interaction_id=job.interaction_id,
             source_event_id=target.event_id,

@@ -1,17 +1,61 @@
 #!/usr/bin/env python3
 """Expose BoxAgent's vendored Jev-Mem through a JSONL worker protocol."""
 
+from __future__ import annotations
+
 import argparse
 import contextlib
-from dataclasses import replace
-from datetime import datetime, timezone
 import json
 import os
+import re
 import sys
+import time
 import traceback
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from boxagent.domain.memory.contracts import MemoryUnavailable
+from boxagent.infrastructure.memory.dialogue_support import (
+    dialogue_turn,
+    expand_dialogue,
+    extend_dialogue,
+)
+
+from .core.claim_store import (
+    ClaimCardStore,
+    StructuredRecord,
+    TemporalClaim,
+    TopicCardRecord,
+    string_list,
+    structured_retrieval_text,
+)
+from .core.entity_extraction import speaker_names_for_node
+from .core.graph_db import EventNode
+from .core.memory_transaction import (
+    memory_transaction,
+    publish_memory_checkpoint,
+    recover_memory_transaction,
+)
+from .core.session_consolidation import (
+    apply_consolidation_plan,
+    live_session_turns,
+    node_scope,
+    parse_consolidation_request,
+    remove_indexed_node,
+    validate_consolidation_plan,
+)
+from .core.temporal_parser import TemporalParser
+from .core.traversal_frontier import GraphNode
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+JEV_PROFILE = Path(__file__).parent / "config" / "jev_mem.json"
 
 
 def node_payload(node):
@@ -50,6 +94,7 @@ def inspect_node_payload(node):
             "legacy_source_mode",
             "modality", "evidence_id", "episode_id", "episode_role", "evidence_kind",
             "captured_at", "game", "subject", "aspect", "variant", "game_version", "chain_key",
+            "dia_id", "speaker",
         ) if key in attributes
     }
     content = getattr(node, "content_narrative", "") or getattr(node, "summary", "")
@@ -70,6 +115,27 @@ def inspect_node_payload(node):
         "source": str(source)[:200] if isinstance(source, (str, int, float, bool)) else None,
         "metadata": safe_attributes,
     }
+
+
+def _activation_node_payload(node):
+    """Build sanitized node data including original text for activation inspection."""
+    attributes = getattr(node, "attributes", {}) or {}
+    payload = inspect_node_payload(node)
+    raw_text = attributes.get("original_text") if isinstance(attributes, dict) else None
+    if isinstance(raw_text, str) and raw_text.strip():
+        payload["content"] = raw_text[:8000]
+    elif not payload.get("content"):
+        title = getattr(node, "title", "")
+        payload["content"] = str(title or "")[:8000]
+    dia_id = attributes.get("dia_id") if isinstance(attributes, dict) else None
+    speaker = (
+        (attributes.get("speaker") or attributes.get("role"))
+        if isinstance(attributes, dict)
+        else None
+    )
+    payload["dia_id"] = str(dia_id)[:80] if isinstance(dia_id, (str, int, float, bool)) else None
+    payload["speaker"] = str(speaker)[:120] if isinstance(speaker, (str, int, float, bool)) else None
+    return payload
 
 
 def inspect_link_payload(link):
@@ -95,27 +161,267 @@ def _source_event_ids(metadata):
     return {str(value).strip() for value in values if str(value).strip()}
 
 
+@dataclass(frozen=True)
+class _StructuredRecords:
+    claims: list[tuple[TemporalClaim, list[EventNode]]]
+    cards: list[tuple[TopicCardRecord, list[EventNode]]]
+    claim_ids: list[str]
+    card_ids: list[str]
+    drilldown_node_ids: list[str]
+
+
+def _resolve_scope(
+    scope: object, *, published: Sequence[GraphNode], graph: Mapping[str, GraphNode],
+) -> str:
+    if isinstance(scope, str):
+        return scope.strip()
+    scopes = {node_scope(node.attributes) for node in published}
+    if not scopes:
+        scopes = {node_scope(node.attributes) for node in graph.values() if _published(node)}
+    return next(iter(scopes)) if len(scopes) == 1 else "default"
+
+
+def _dia_id(node: GraphNode) -> str:
+    value = node.attributes.get("dia_id")
+    return value if isinstance(value, str) else ""
+
+
+def _evidence_id(node: GraphNode) -> str:
+    # Product events use their source event ID where no benchmark dialogue ID exists.
+    value = _dia_id(node) or node.attributes.get("source_event_id")
+    return value if isinstance(value, str) else ""
+
+
+
+@dataclass(frozen=True)
+class _SourcePair:
+    record: StructuredRecord
+    node: EventNode
+    person: str
+    record_terms: set[str]
+    source_terms: set[str]
+    dated: bool
+
+
+@dataclass(frozen=True)
+class _SourceVectors:
+    """Normalized joint vectors and the original, undiluted record vectors."""
+
+    joint: NDArray[np.float32]
+    summaries: NDArray[np.float32]
+    record_indices: NDArray[np.intp]
+
+
+def _unit_rows(values: object) -> NDArray[np.float32]:
+    import numpy as np
+
+    array = np.atleast_2d(np.asarray(values, dtype=np.float32))
+    if not np.isfinite(array).all():
+        raise ValueError("Non-finite embedding")
+    norms = np.linalg.norm(array, axis=1, keepdims=True)
+    return np.divide(array, norms, out=np.zeros_like(array), where=norms > 0)
+
+
+def _person_pattern(name: str) -> re.Pattern[str]:
+    escaped = re.escape(name)
+    return re.compile(rf"(?<!\w){escaped}(?!\w)" if name.isascii() else escaped)
+
+
+class _SourceIndex:
+    """In-memory lexical and dense features for one scope and store revision."""
+
+    _GROUNDED_SUMMARY_COSINE = 0.37
+    _PARAPHRASE_SUMMARY_COSINE = 0.48
+    _SUMMARY_SOURCE_LIMIT = 2
+
+    def __init__(
+        self, store: ClaimCardStore, scope: str, nodes: Mapping[str, EventNode],
+        aliases: Mapping[str, str | None], graph_keys: Mapping[str, GraphNode],
+        encoder: object, vector_db: object,
+    ) -> None:
+        self.store = store
+        self.encoder = encoder if getattr(encoder, "use_openai", None) is False else None
+        self.pairs: list[_SourcePair] = []
+        self.people: dict[str, re.Pattern[str]] = {}
+        source_texts: dict[str, str] = {}
+        source_terms: dict[str, set[str]] = {}
+        record_texts: dict[StructuredRecord, str] = {}
+        for record in store.readable_records(scope, include_historical=True):
+            person, synopsis, extra_terms = structured_retrieval_text(record)
+            person = next(iter(speaker_names_for_node({"speaker": person})), "")
+            record_terms = store.lexical_terms(f"{synopsis} {extra_terms}")
+            dated = bool(record.valid_from if isinstance(record, TemporalClaim) else record.date)
+            resolved_ids = dict.fromkeys(
+                source if source in graph_keys else aliases.get(source)
+                for source in record.source_ids
+            )
+            for key in resolved_ids:
+                if key is None or (node := nodes.get(key)) is None:
+                    continue
+                if key not in source_texts:
+                    content = node.attributes.get("original_text") or node.content_narrative
+                    keywords = " ".join(string_list(node.attributes.get("keywords")))
+                    source_texts[key] = f"{content} {keywords}"
+                    source_terms[key] = store.lexical_terms(source_texts[key])
+                    for name in speaker_names_for_node(node.attributes, node.content_narrative):
+                        self.people.setdefault(name, _person_pattern(name))
+                self.pairs.append(_SourcePair(
+                    record, node, person, record_terms, source_terms[key], dated,
+                ))
+                if person:
+                    self.people.setdefault(person, _person_pattern(person))
+                record_texts[record] = synopsis
+        self.vectors = self._pair_vectors(record_texts, source_texts, nodes, vector_db)
+
+    def _pair_vectors(
+        self, records: dict[StructuredRecord, str], texts: dict[str, str],
+        nodes: Mapping[str, EventNode], vector_db: object,
+    ) -> _SourceVectors | None:
+        encode = getattr(self.encoder, "encode_batch", None)
+        if not callable(encode):
+            encode = getattr(self.encoder, "encode", None)
+        if not records or not callable(encode):
+            return None
+        try:
+            import numpy as np
+
+            get_vector = getattr(vector_db, "get_vector", None)
+            source_vectors: dict[str, object] = {}
+            missing: list[str] = []
+            for key in texts:
+                vector = nodes[key].embedding_vector
+                if vector is None and callable(get_vector):
+                    vector = getattr(get_vector(key), "vector", None)
+                if vector is None:
+                    missing.append(key)
+                else:
+                    source_vectors[key] = vector
+            batch = _unit_rows(encode([*records.values(), *(texts[key] for key in missing)]))
+            if len(batch) != len(records) + len(missing):
+                return None
+            record_indices = {record: i for i, record in enumerate(records)}
+            indices = np.asarray([record_indices[p.record] for p in self.pairs], dtype=np.intp)
+            # The joint matrix owns the source features. Keep only the small
+            # record matrix when the encoder also had to encode missing turns.
+            summaries = batch[:len(records)].copy() if missing else batch
+            source_vectors.update(zip(missing, batch[len(records):], strict=True))
+            source_rows = _unit_rows([source_vectors[pair.node.node_id] for pair in self.pairs])
+            joint = _unit_rows(0.75 * source_rows + 0.25 * summaries[indices])
+            return _SourceVectors(joint, summaries, indices)
+        except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _semantic_scores(
+        self, question: str, row_indices: list[int],
+    ) -> list[tuple[float, float]] | None:
+        """Score both channels with a single local query embedding."""
+        encode = getattr(self.encoder, "encode", None)
+        if not row_indices or self.vectors is None or not callable(encode):
+            return None
+        try:
+            query = _unit_rows(encode(question))
+            if query.shape == (1, self.vectors.joint.shape[1]):
+                joint = self.vectors.joint @ query[0]
+                summaries = self.vectors.summaries @ query[0]
+                return [(float(joint[i]), float(summaries[self.vectors.record_indices[i]]))
+                        for i in row_indices]
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            pass
+        return None
+
+    def rank(
+        self, question: str, *, temporal: bool, seen: set[str],
+    ) -> list[tuple[float, _SourcePair]]:
+        """Keep joint matches, then let strong summaries nominate up to two new sources."""
+        cleaned = question.casefold()
+        named = {name for name, pattern in self.people.items() if pattern.search(cleaned)}
+        for name in sorted(named, key=len, reverse=True):
+            cleaned = self.people[name].sub(" ", cleaned)
+        terms = self.store.lexical_terms(cleaned)
+        denominator = max(1, min(3, len(terms)))
+
+        candidates = []
+        for i, pair in enumerate(self.pairs):
+            record = pair.record
+            if isinstance(record, TemporalClaim) and record.status != "active" and not temporal:
+                continue
+            if named and pair.person and pair.person not in named:
+                continue
+            record_hits = len(terms & pair.record_terms)
+            source_hits = len(terms & pair.source_terms)
+            lexical = min(1.0, (0.65 * source_hits + 0.35 * record_hits) / denominator)
+            candidates.append((i, lexical, record_hits, pair.person in named))
+
+        similarities = self._semantic_scores(question, [item[0] for item in candidates])
+
+        ranked: list[tuple[float, _SourcePair]] = []
+        nominees: list[tuple[float, float, _SourcePair]] = []
+        for j, (i, lexical, record_hits, person_match) in enumerate(candidates):
+            pair = self.pairs[i]
+            temporal_boost = 0.025 if temporal and pair.dated else 0.0
+            if similarities is None:
+                if lexical < 0.16:
+                    continue
+                score = lexical
+            else:
+                semantic, summary = similarities[j]
+                # A purely semantic nomination needs stronger evidence than a
+                # synopsis that also matches the question lexically.
+                threshold = (
+                    self._GROUNDED_SUMMARY_COSINE if record_hits else self._PARAPHRASE_SUMMARY_COSINE
+                )
+                if summary >= threshold:
+                    nominees.append((summary, semantic, pair))
+                if not (lexical or person_match):
+                    continue
+                score = 0.65 * semantic + 0.35 * lexical
+                if not (lexical or semantic >= 0.37) or score < 0.24:
+                    continue
+            ranked.append((score + temporal_boost, pair))
+        ranked.sort(key=lambda item: (-item[0], item[1].node.node_id))
+        covered = seen | {pair.node.node_id for _, pair in ranked}
+        nominated: set[StructuredRecord] = set()
+        for summary, _, pair in sorted(
+            nominees, key=lambda item: (-item[0], -item[1], item[2].node.node_id),
+        ):
+            if pair.record in nominated or pair.node.node_id in covered:
+                continue
+            ranked.append((summary, pair))
+            covered.add(pair.node.node_id)
+            nominated.add(pair.record)
+            if len(nominated) == self._SUMMARY_SOURCE_LIMIT:
+                break
+        return ranked
+
 class Worker:
+    claim_store: ClaimCardStore | None = None
+    durable_remember: bool = False
+    _drilldown_index: _SourceIndex | None = None
+    _drilldown_signature: tuple[object, ...] = ()
+
     def __init__(self, cache_dir: Path, backend: str) -> None:
         if backend not in {"auto", "jev", "mock"}:
             raise ValueError("backend must be auto, jev or mock")
         use_jev = backend != "mock"
         if use_jev and not os.getenv("TYPESAFE_API_KEY"):
             raise MemoryUnavailable("长期记忆需要决策模型密钥；不会自动切换到 mock")
+        recover_memory_transaction(cache_dir)
+        self.claim_store = ClaimCardStore(cache_dir / "claims_cards.json")
         # Third-party initialization can print progress; stdout belongs solely
         # to the JSONL protocol, so redirect incidental output to stderr.
         with contextlib.redirect_stdout(sys.stderr):
             from boxagent.infrastructure.memory.jev_mem.api import JevMemConfig, JevMemSystem
             from boxagent.infrastructure.memory.jev_mem.core.query_engine import QueryEngine
-            config = JevMemConfig.load(write_enabled=True, read_enabled=True,
-                                       admission_enabled=True, jev_mock=not use_jev,
-                                       fallback_to_magma=False,
-                                       audit_path=str(cache_dir / "decisions.jsonl"))
+            config = JevMemConfig.load(
+                JEV_PROFILE,
+                jev_mock=not use_jev, fallback_to_magma=False,
+                audit_path=str(cache_dir / "decisions.jsonl"),
+            )
             self.system = JevMemSystem(cache_dir=str(cache_dir), jev_config=config)
             if (cache_dir / "graph.json").is_file():
                 self.system.load_memory()
             direct_config = replace(
-                config, anchor_count=min(config.anchor_count, 5),
+                config, traversal_policy="legacy", anchor_count=min(config.anchor_count, 5),
                 answer_top_k=min(config.answer_top_k, 8),
                 multihop_top_k=min(config.multihop_top_k, 12),
                 maximum_depth=min(config.maximum_depth, 2),
@@ -132,7 +438,219 @@ class Worker:
         self.cache_dir = cache_dir
         self.backend = "jev" if use_jev else "mock"
 
-    def handle(self, request):
+    def _select_structured_records(
+        self, question: str, *, store: ClaimCardStore, scope: str, anchor_ids: set[str],
+        require_topical_match: bool, max_claims: int, max_cards: int,
+        max_drilldown_nodes: int = 8, hybrid: bool = False,
+    ) -> _StructuredRecords:
+        graph = self.system.graph_db.nodes
+        nodes: dict[str, EventNode] = {}
+        aliases: dict[str, str | None] = {}
+        for node in graph.values():
+            if not isinstance(node, EventNode) or not _published(node):
+                continue
+            if node_scope(node.attributes) != scope:
+                continue
+            nodes[node.node_id] = node
+            if dia_id := _dia_id(node):
+                if dia_id in aliases:
+                    aliases[dia_id] = None
+                else:
+                    aliases[dia_id] = node.node_id
+
+        if hybrid:
+            signature = (
+                store, store.revision, scope,
+                tuple(
+                    (key, id(node), id(node.attributes), id(node.embedding_vector))
+                    for key, node in nodes.items()
+                ),
+            )
+            if self._drilldown_index is None or self._drilldown_signature != signature:
+                encoder = getattr(getattr(self.system, "trg_memory", None), "encoder", None)
+                self._drilldown_index = _SourceIndex(
+                    store, scope, nodes, aliases, graph, encoder,
+                    getattr(self.system, "vector_db", None),
+                )
+                self._drilldown_signature = signature
+            return self._ranked_structured_records(
+                self._drilldown_index, question, anchor_ids, max_claims, max_cards,
+                max_drilldown_nodes,
+            )
+
+        def resolve(source: str) -> EventNode | None:
+            if source in graph:
+                return nodes.get(source)
+            node_id = aliases.get(source)
+            return nodes.get(node_id) if node_id is not None else None
+
+        def eligible(record: TemporalClaim | TopicCardRecord) -> bool:
+            return any(resolve(source) is not None for source in record.source_ids)
+
+        def citations(source_ids: tuple[str, ...]) -> list[EventNode]:
+            resolved = {
+                node.node_id: node
+                for source in source_ids if (node := resolve(source)) is not None
+            }
+            return list(resolved.values())[:4]
+
+        claims = [
+            (record, citations(record.source_ids))
+            for record in store.query_claims(
+                question, scope=scope,
+                include_historical=TemporalParser().is_temporal_question(question),
+                eligible=eligible, limit=max_claims, require_topical_match=require_topical_match,
+            )
+        ]
+        cards = [
+            (record, citations(record.source_ids))
+            for record in store.query_topic_cards(
+                question, scope=scope, eligible=eligible, limit=max_cards,
+                require_topical_match=require_topical_match,
+            )
+        ]
+        claim_ids = list(dict.fromkeys(
+            source_id for _, sources in claims for node in sources
+            if (source_id := _evidence_id(node))
+        ))
+        card_ids = list(dict.fromkeys(
+            source_id for _, sources in cards for node in sources
+            if (source_id := _evidence_id(node))
+        ))
+        drilldown_node_ids: list[str] = []
+        if max_drilldown_nodes:
+            seen = set(anchor_ids)
+            for pair in zip_longest(
+                (sources for _, sources in claims), (sources for _, sources in cards),
+                fillvalue=[],
+            ):
+                for sources in pair:
+                    remaining = min(2, max_drilldown_nodes - len(drilldown_node_ids))
+                    selected = [node.node_id for node in sources if node.node_id not in seen]
+                    drilldown_node_ids.extend(selected[:remaining])
+                    seen.update(selected[:remaining])
+                if len(drilldown_node_ids) >= max_drilldown_nodes:
+                    break
+        return _StructuredRecords(claims, cards, claim_ids, card_ids, drilldown_node_ids)
+
+    @staticmethod
+    def _ranked_structured_records(
+        index: _SourceIndex, question: str, seen: set[str],
+        max_claims: int, max_cards: int, cap: int,
+    ) -> _StructuredRecords:
+        claims: dict[TemporalClaim, list[EventNode]] = {}
+        cards: dict[TopicCardRecord, list[EventNode]] = {}
+        drilldown: dict[str, None] = {}
+        temporal = TemporalParser().is_temporal_question(question)
+        for _, pair in index.rank(question, temporal=temporal, seen=seen):
+            record, node = pair.record, pair.node
+            if node.node_id not in seen and len(drilldown) < cap:
+                drilldown.setdefault(node.node_id, None)
+            if isinstance(record, TemporalClaim):
+                if record in claims or len(claims) < max_claims:
+                    claims.setdefault(record, []).append(node)
+            elif record in cards or len(cards) < max_cards:
+                cards.setdefault(record, []).append(node)
+
+        claim_rows = [(record, nodes[:4]) for record, nodes in claims.items()]
+        card_rows = [(record, nodes[:4]) for record, nodes in cards.items()]
+        return _StructuredRecords(
+            claim_rows, card_rows,
+            list(dict.fromkeys(dia for _, nodes in claim_rows for node in nodes
+                               if (dia := _evidence_id(node)))),
+            list(dict.fromkeys(dia for _, nodes in card_rows for node in nodes
+                               if (dia := _evidence_id(node)))),
+            list(drilldown),
+        )
+
+    @staticmethod
+    def _structured_evidence(
+        evidence: str, records: _StructuredRecords, *, prefix: bool,
+    ) -> str:
+        claim_lines, card_lines = [], []
+        for claim, sources in records.claims:
+            names = ", ".join(_dia_id(node) or node.node_id for node in sources)
+            bounds = " / ".join(part for part in (claim.valid_from, claim.valid_until) if part)
+            status = f"{claim.status}, {bounds}" if bounds else claim.status
+            claim_lines.append(
+                f"- {claim.subject[:80]} | {claim.predicate[:60]} | {claim.value[:180]} "
+                f"({claim.polarity}, {status}) [sources: {names}]"
+            )
+        for card, sources in records.cards:
+            names = ", ".join(_dia_id(node) or node.node_id for node in sources)
+            card_lines.append(
+                f"- [{card.date or 'undated'} | {card.person[:80]} | {card.topic[:80]}] "
+                f"{card.summary[:240]} [sources: {names}]"
+            )
+        blocks = []
+        if claim_lines:
+            blocks.append("Active Structured Claims:\n" + "\n".join(claim_lines))
+        if card_lines:
+            blocks.append("Cross-Session Topic Summary:\n" + "\n".join(card_lines))
+        ordered = [*blocks, evidence] if prefix else [evidence, *blocks]
+        return "\n\n".join(block for block in ordered if block)
+
+    def _forget(self, memory_ids: list[str]) -> dict[str, object]:
+        graph, vectors, builder = self.system.graph_db, self.system.vector_db, self.system.memory_builder
+        nodes = {key: graph.get_node(key) for key in memory_ids}
+        affected = {key for key, node in nodes.items() if node is not None}
+        store = self.claim_store
+        if store is not None and not (store.has_entries() or builder.jev_config.use_claims_and_cards):
+            store = None
+        transaction = (
+            memory_transaction(self.system, store, node_ids=affected, vector_ids=affected)
+            if store is not None else contextlib.nullcontext()
+        )
+        deleted, missing = [], []
+        claims_removed, cards_removed = 0, 0
+        with contextlib.redirect_stdout(sys.stderr), transaction as change:
+            for key, node in nodes.items():
+                if node is None:
+                    missing.append(key)
+                    continue
+                payload = node_payload(node)
+                if not graph.delete_node(key):
+                    raise RuntimeError("failed to delete graph node: " + key)
+                if vectors.exists(key) and not vectors.delete_vector(key):
+                    raise RuntimeError("failed to delete vector: " + key)
+                remove_indexed_node(builder.node_index, key)
+                deleted.append(payload)
+                if store is not None:
+                    results = [store.forget_source(key)]
+                    dia_id = node.attributes.get("dia_id")
+                    if isinstance(dia_id, str) and dia_id:
+                        results.append(store.forget_source(
+                            dia_id, scope=node_scope(node.attributes),
+                        ))
+                    claims_removed += sum(len(result["removed_claims"]) for result in results)
+                    cards_removed += sum(len(result["removed_cards"]) for result in results)
+            if deleted:
+                self.system.query_engine.node_index = builder.node_index
+                if change is None:
+                    self.system.save_memory()
+                else:
+                    change.changed = True
+        if deleted:
+            self._drilldown_index = None
+            self._drilldown_signature = ()
+            builder.jev.audit.emit(
+                "memory_forgotten", deleted_count=len(deleted), missing_count=len(missing),
+            )
+        return {
+            "deleted": deleted, "missing": missing, "memory_count": len(graph.nodes),
+            "claims_removed": claims_removed, "cards_removed": cards_removed,
+        }
+
+    def save_remember_checkpoint(self) -> None:
+        if self.durable_remember and self.claim_store is not None:
+            publish_memory_checkpoint(self.system, self.claim_store)
+        else:
+            self.system.save_memory()
+
+    def handle(self, request: dict[str, Any]) -> dict[str, Any]:
+        store = self.claim_store
+        if store is not None:
+            recover_memory_transaction(store.path.parent)
         operation = request.get("operation")
         if operation == "health":
             return {"status": "ready", "backend": self.backend,
@@ -171,7 +689,7 @@ class Worker:
             with contextlib.redirect_stdout(sys.stderr):
                 result = (self.system.build_memory_from_conversation(pending)
                           if pending else {"admitted": 0, "rejected": 0})
-                self.system.save_memory()
+                self.save_remember_checkpoint()
             created_ids = [node_id for node_id in self.system.graph_db.nodes
                            if node_id not in before]
             return {**result,
@@ -204,10 +722,41 @@ class Worker:
                 self.system.save_memory()
             return {"created": [node_payload(node)],
                     "memory_count": len(self.system.graph_db.nodes)}
+        if operation == "consolidate_session":
+            config = self.system.memory_builder.jev_config
+            if store is None or not config.use_claims_and_cards:
+                raise ValueError("Session consolidation requires use_claims_and_cards")
+            plan, supplied = parse_consolidation_request(request.get("plan"), request.get("turns"))
+            turns = live_session_turns(self.system, plan.scope, plan.session_id, supplied)
+            validated = validate_consolidation_plan(plan, turns)
+            cap = request.get("max_entity_links_per_node", config.max_entity_links_per_node or 12)
+            reembed = request.get("reembed", False)
+            if not isinstance(reembed, bool):
+                raise ValueError("reembed must be a boolean")
+            with contextlib.redirect_stdout(sys.stderr):
+                summary = apply_consolidation_plan(
+                    self.system, store, validated,
+                    max_entity_links_per_node=cap, reembed=reembed,
+                )
+                return dict(summary)
         if operation == "query":
             question = request.get("question")
-            top_k = request.get("top_k", 5)
             mode = request.get("mode", "deep")
+            scope = request.get("scope")
+            structured_mode: object = request.get("structured_mode", "drilldown_raw_only")
+            if not isinstance(structured_mode, str) or structured_mode not in {
+                "off",
+                "prefix_legacy",
+                "raw_first_gated",
+                "raw_first_drilldown",
+                "prefix_drilldown",
+                "drilldown_raw_only",
+            }:
+                raise ValueError("Invalid structured_mode")
+            if scope is not None and (not isinstance(scope, str) or not scope.strip()):
+                raise ValueError("scope must be non-empty text")
+            config = self.system.memory_builder.jev_config
+            top_k = request.get("top_k", 5 if mode == "direct" else config.answer_top_k)
             if not isinstance(question, str) or not question.strip():
                 raise ValueError("question must be non-empty text")
             if type(top_k) is not int or not 1 <= top_k <= 50:
@@ -217,13 +766,160 @@ class Worker:
             with contextlib.redirect_stdout(sys.stderr):
                 engine = self.direct_query_engine if mode == "direct" else self.system.query_engine
                 context, evidence = engine.query(question, top_k=top_k)
+            raw_activation = context.metadata.pop("_activation", None)
             published = [node for node in context.anchor_nodes if _published(node)]
             # Aggregate text may also contain traversed neighbors, not just anchors.
             # Keep individually published materials usable after an interrupted write.
             pending = any(not _published(node) for node in self.system.graph_db.nodes.values())
-            return {"evidence": evidence if not pending and len(published) == len(context.anchor_nodes) else "",
-                    "memories": [node_payload(node) for node in published],
-                    "trace": {**context.metadata, "mode": mode}}
+            safe_evidence = evidence if not pending and len(published) == len(context.anchor_nodes) else ""
+            result = {"evidence": safe_evidence, "memories": [node_payload(node) for node in published],
+                      "trace": {**context.metadata, "mode": mode}}
+            support = []
+            source_order = []
+            graph = self.system.graph_db.nodes
+            anchor_keys = [node.node_id for node in published]
+            anchor_set = set(anchor_keys)
+            records = None
+            drilldown_keys: list[str] = []
+            hybrid = structured_mode in {
+                "raw_first_drilldown", "prefix_drilldown", "drilldown_raw_only",
+            }
+            preserve_layout = bool(context.metadata.get("temporal_evidence_policy"))
+            base = None
+            turns = []
+            structured_scope = (
+                _resolve_scope(scope, published=published, graph=graph) if mode == "deep" else ""
+            )
+            scoped_turns: set[str] = set()
+            started = time.perf_counter()
+            if mode == "deep" and safe_evidence and published:
+                for node in graph.values():
+                    turn = dialogue_turn(
+                        node.node_id, _enum_value(node.node_type), node.attributes,
+                        getattr(node, "timestamp", None), getattr(node, "content_narrative", ""),
+                    )
+                    if turn is not None:
+                        turns.append(turn)
+                        if hybrid and node_scope(node.attributes) == structured_scope:
+                            scoped_turns.add(turn.key)
+                base = expand_dialogue(
+                    question, turns, anchor_keys, safe_evidence, preserve_layout=preserve_layout,
+                    exchange_turn_ids=scoped_turns,
+                )
+            if (mode == "deep" and safe_evidence and store is not None
+                    and config.use_claims_and_cards and store.has_entries()
+                    and structured_mode != "off"):
+                legacy = structured_mode == "prefix_legacy"
+                seen = anchor_set | ({turn.key for turn in base.support} if hybrid and base else set())
+                records = self._select_structured_records(
+                    question, store=store, scope=structured_scope, anchor_ids=seen,
+                    require_topical_match=not legacy, max_claims=8 if legacy else 6,
+                    max_cards=6 if legacy else 4, max_drilldown_nodes=8 if hybrid else 0,
+                    hybrid=hybrid,
+                )
+                drilldown_keys = records.drilldown_node_ids
+            if base is not None:
+                expanded = base
+                if drilldown_keys:
+                    expanded = extend_dialogue(
+                        base, turns, anchor_keys, drilldown_keys, preserve_layout=preserve_layout,
+                        extra_neighbors=0, extra_turn_ids=scoped_turns,
+                    )
+                support = expanded.support
+                source_order = list(expanded.source_order)
+                result["evidence"] = expanded.text
+                result["trace"]["source_order"] = expanded.source_order
+                result["supporting_memories"] = [
+                    {"id": turn.key, "type": "EVENT", "content": turn.text[:480],
+                     "timestamp": turn.timestamp.isoformat(),
+                     "metadata": {"source": turn.source, "session_id": turn.session, "speaker": turn.speaker}}
+                    for turn in support]
+                trace = result["trace"]
+                trace["support_seconds"] = time.perf_counter() - started
+                trace["supporting_memory_ids"] = [turn.key for turn in support]
+            if mode == "deep":
+                support_keys = [turn.key for turn in support]
+                drilldown_set = set(drilldown_keys)
+                present_keys = set(source_order or support_keys)
+                base_keys = [turn.key for turn in base.support] if base is not None else []
+                raw_dia_ids = list(dict.fromkeys(
+                    source_id for key in (*anchor_keys, *base_keys)
+                    if safe_evidence and key not in drilldown_set
+                    and (source_id := _evidence_id(graph[key]))
+                ))
+                expanded_source_dia_ids = list(dict.fromkeys(
+                    source_id for key in drilldown_keys
+                    if key in present_keys and (source_id := _evidence_id(graph[key]))
+                ))
+                delivered_raw_dia_ids = list(dict.fromkeys(
+                    (*raw_dia_ids, *expanded_source_dia_ids, *(
+                        source_id for key in support_keys if (source_id := _evidence_id(graph[key]))
+                    ))
+                ))
+                render_structured = records is not None and structured_mode != "drilldown_raw_only"
+                claim_ids = records.claim_ids if render_structured and records else []
+                card_ids = records.card_ids if render_structured and records else []
+                trace = result["trace"]
+                if "retrieved_dia_ids" in trace:
+                    trace["anchor_dia_ids"] = trace["retrieved_dia_ids"]
+                trace.update(
+                    raw_dia_ids=raw_dia_ids,
+                    expanded_source_dia_ids=expanded_source_dia_ids,
+                    delivered_raw_dia_ids=delivered_raw_dia_ids,
+                    claim_cited_dia_ids=claim_ids,
+                    card_cited_dia_ids=card_ids,
+                    retrieved_dia_ids=list(dict.fromkeys(
+                        (*delivered_raw_dia_ids, *claim_ids, *card_ids)
+                    )),
+                )
+                if render_structured and records is not None:
+                    result["evidence"] = self._structured_evidence(
+                        result["evidence"],
+                        records,
+                        prefix=structured_mode in {"prefix_legacy", "prefix_drilldown"},
+                    )
+            if isinstance(raw_activation, dict):
+                def _usable(node_id: object) -> bool:
+                    return isinstance(node_id, str) and node_id in graph and _published(graph[node_id])
+
+                seed_ids = [nid for nid in raw_activation.get("seed_ids", []) if _usable(nid)]
+                visited_order = [nid for nid in raw_activation.get("visited_order", []) if _usable(nid)]
+                graph_selected_ids = [nid for nid in raw_activation.get("graph_selected_ids", []) if _usable(nid)]
+                support_ids = [turn.key for turn in support if _usable(turn.key)]
+                context_ids = (
+                    [nid for nid in source_order if _usable(nid)]
+                    if source_order
+                    else list(dict.fromkeys([*graph_selected_ids, *support_ids]))
+                ) if safe_evidence else []
+                traversed_edges = [
+                    edge for edge in raw_activation.get("traversed_edges", [])
+                    if isinstance(edge, dict) and _usable(edge.get("source")) and _usable(edge.get("target"))
+                ]
+                all_ids = list(dict.fromkeys([
+                    *seed_ids, *visited_order, *graph_selected_ids, *support_ids, *context_ids,
+                    *(edge["source"] for edge in traversed_edges),
+                    *(edge["target"] for edge in traversed_edges),
+                ]))
+                raw_scores = raw_activation.get("scores") or {}
+                raw_paths = raw_activation.get("paths") or {}
+                result["activation"] = {
+                    "seed_ids": seed_ids,
+                    "visited_order": visited_order,
+                    "graph_selected_ids": graph_selected_ids,
+                    "support_ids": support_ids,
+                    "context_ids": context_ids,
+                    "scores": {nid: raw_scores[nid] for nid in visited_order if nid in raw_scores},
+                    "paths": {
+                        nid: [step for step in raw_paths.get(nid, []) if _usable(step)]
+                        for nid in visited_order
+                    },
+                    "traversed_edges": traversed_edges,
+                    "top_k": raw_activation.get("top_k", top_k),
+                    "graph_node_count": raw_activation.get("graph_node_count", len(graph)),
+                    "graph_edge_count": raw_activation.get("graph_edge_count", len(self.system.graph_db.links)),
+                    "nodes": [_activation_node_payload(graph[nid]) for nid in all_ids],
+                }
+            return result
         if operation == "inspect":
             query = request.get("query", "")
             selected_id = request.get("selected_id")
@@ -310,33 +1006,7 @@ class Worker:
                     or any(not isinstance(item, str) or not item.strip() or len(item) > 200
                            for item in memory_ids)):
                 raise ValueError("memory_ids must contain 1 to 50 non-empty IDs")
-            memory_ids = list(dict.fromkeys(item.strip() for item in memory_ids))
-            deleted, missing = [], []
-            builder = self.system.memory_builder
-            for memory_id in memory_ids:
-                node = self.system.graph_db.get_node(memory_id)
-                if node is None:
-                    missing.append(memory_id)
-                    continue
-                payload = node_payload(node)
-                if not self.system.graph_db.delete_node(memory_id):
-                    raise RuntimeError("failed to delete graph node: " + memory_id)
-                if self.system.vector_db.exists(memory_id):
-                    if not self.system.vector_db.delete_vector(memory_id):
-                        raise RuntimeError("failed to delete vector: " + memory_id)
-                for term in list(builder.node_index):
-                    builder.node_index[term].discard(memory_id)
-                    if not builder.node_index[term]:
-                        del builder.node_index[term]
-                deleted.append(payload)
-            if deleted:
-                self.system.query_engine.node_index = builder.node_index
-                with contextlib.redirect_stdout(sys.stderr):
-                    self.system.save_memory()
-                builder.jev.audit.emit("memory_forgotten", deleted_count=len(deleted),
-                                       missing_count=len(missing))
-            return {"deleted": deleted, "missing": missing,
-                    "memory_count": len(self.system.graph_db.nodes)}
+            return self._forget(list(dict.fromkeys(item.strip() for item in memory_ids)))
         if operation == "save":
             with contextlib.redirect_stdout(sys.stderr):
                 self.system.save_memory()

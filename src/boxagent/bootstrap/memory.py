@@ -18,6 +18,7 @@ from boxagent.bootstrap.settings import Settings
 from boxagent.core.ids import new_event_id
 from boxagent.domain.conversation.contracts import SessionStore
 from boxagent.domain.conversation.models import ProductEvent
+from boxagent.domain.memory.activation import ActivationListener
 from boxagent.domain.memory.contracts import MemoryBackend, MemoryLog
 from boxagent.domain.memory.service import MemoryService
 from boxagent.domain.memory.visual import VisualEpisodeBackend, VisualEvidence, VisualMemorySource
@@ -51,6 +52,7 @@ def create_intent_reference(app_settings: Settings) -> IntentReference:
 def create_memory_module(
     *, app_settings: Settings, conversation_store: SessionStore, runtime_host: CodexRuntimeHost,
     model: str, provider: str, log: MemoryLog, backend_override: MemoryBackend | None = None,
+    on_activation: ActivationListener | None = None,
 ) -> MemoryModule:
     del runtime_host, model, provider
     # This store carries durable ingestion jobs only. Jev-Mem owns all memory
@@ -81,6 +83,7 @@ def create_memory_module(
         backend, job_store,
         projection_callback=context.refresh_stable_profile,
         profile_projector=profile_projector,
+        on_activation=on_activation,
     )
     ingestion = MemoryIngestionCoordinator(
         conversation_store, job_store,
@@ -94,8 +97,7 @@ def create_memory_module(
         profile_projector=profile_projector,
         log=log,
     )
-    return MemoryModule(
-        service, context, ingestion, narrative, migration, trace=log)
+    return MemoryModule(service, context, ingestion, narrative, migration, trace=log)
 
 
 def configure_visual_memory(

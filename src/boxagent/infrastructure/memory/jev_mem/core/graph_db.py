@@ -14,6 +14,7 @@ import uuid
 import json
 import networkx as nx
 from collections import deque
+from collections.abc import Iterator
 from .cache_compat import normalize_metadata
 
 class NodeType(Enum):
@@ -328,6 +329,9 @@ class GraphDBInterface(ABC):
         """Get neighboring nodes and their connecting links"""
         pass
 
+    def iter_neighbors(self, node_id: str, link_type: Optional[LinkType] = None) -> Iterator[tuple[EventNode, Link]]:
+        return iter(self.get_neighbors(node_id, link_type))
+
     @abstractmethod
     def update_node(self, node_id: str, updates: Dict[str, Any]) -> bool:
         """Update node properties"""
@@ -369,12 +373,13 @@ class GraphDBInterface(ABC):
 class NetworkXGraphDB(GraphDBInterface):
     """In-memory graph database implementation using NetworkX"""
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the NetworkX graph database"""
         self.graph = nx.MultiDiGraph()
         self.nodes: Dict[str, Union[EventNode, EpisodeNode]] = {}
         self.links: Dict[str, Link] = {}
         self.node_to_links: Dict[str, Set[str]] = {}
+        self.entity_degree_cache: tuple[tuple[int, int], dict[str, int]] | None = None
 
     def add_node(self, node: Union[EventNode, EpisodeNode]) -> str:
         """Add a node to the graph"""
@@ -394,6 +399,7 @@ class NetworkXGraphDB(GraphDBInterface):
             raise ValueError(f"Target node {link.target_node_id} not found")
 
         self.links[link_id] = link
+        self.entity_degree_cache = None
 
         self.graph.add_edge(
             link.source_node_id,
@@ -416,29 +422,24 @@ class NetworkXGraphDB(GraphDBInterface):
         return self.links.get(link_id)
 
     def get_neighbors(self, node_id: str, link_type: Optional[LinkType] = None) -> List[Tuple[Union[EventNode, EpisodeNode, SessionNode], Link]]:
-        """Get neighboring nodes and their connecting links"""
-        neighbors = []
+        return list(self.iter_neighbors(node_id, link_type))
 
+    def iter_neighbors(self, node_id: str, link_type: Optional[LinkType] = None) -> Iterator[tuple[EventNode | EpisodeNode | SessionNode, Link]]:
+        """Yield edges in historical order so bounded searches can stop on dense nodes."""
         if node_id not in self.graph:
-            return neighbors
-
-        # Get outgoing edges
-        for _, target_id, key, data in self.graph.out_edges(node_id, keys=True, data=True):
+            return
+        for _, target_id, key in self.graph.out_edges(node_id, keys=True):
             link = self.links.get(key)
             if link and (link_type is None or link.link_type == link_type):
-                target_node = self.nodes.get(target_id)
-                if target_node:
-                    neighbors.append((target_node, link))
-
-        # Get incoming edges
-        for source_id, _, key, data in self.graph.in_edges(node_id, keys=True, data=True):
+                target = self.nodes.get(target_id)
+                if target:
+                    yield target, link
+        for source_id, _, key in self.graph.in_edges(node_id, keys=True):
             link = self.links.get(key)
             if link and (link_type is None or link.link_type == link_type):
-                source_node = self.nodes.get(source_id)
-                if source_node:
-                    neighbors.append((source_node, link))
-
-        return neighbors
+                source = self.nodes.get(source_id)
+                if source:
+                    yield source, link
 
     def update_node(self, node_id: str, updates: Dict[str, Any]) -> bool:
         """Update node properties"""
@@ -470,6 +471,7 @@ class NetworkXGraphDB(GraphDBInterface):
         # Update graph edge attributes
         edge_data = self.graph.edges[link.source_node_id, link.target_node_id, link_id]
         edge_data.update(link.to_dict())
+        self.entity_degree_cache = None
         return True
 
     def delete_node(self, node_id: str) -> bool:
@@ -508,6 +510,7 @@ class NetworkXGraphDB(GraphDBInterface):
             self.node_to_links[link.target_node_id].discard(link_id)
 
         del self.links[link_id]
+        self.entity_degree_cache = None
         return True
 
     def traverse(self,

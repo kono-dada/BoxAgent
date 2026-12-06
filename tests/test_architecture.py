@@ -63,6 +63,18 @@ class ArchitectureTests(unittest.TestCase):
                 resolve_decision_model(provider="other", dashscope_key="", workspace_id="",
                                        region="", typesafe_key="")
 
+    def test_volcengine_uses_its_own_key_and_model(self) -> None:
+        from boxagent.bootstrap.settings import resolve_decision_model
+
+        with patch.dict("os.environ", {"BOXAGENT_ARK_MODEL": "ep-test"}):
+            for key in ("", "ark-fixture"):
+                self.assertEqual(
+                    resolve_decision_model(provider="volcengine", dashscope_key="ali",
+                                           workspace_id="ws", region="cn-beijing",
+                                           typesafe_key="ts", ark_key=key),
+                    ("volcengine", key, "https://ark.cn-beijing.volces.com/api", "ep-test"),
+                )
+
     def test_explicit_soul_file_overrides_default_persona(self):
         from boxagent.bootstrap.settings import load_settings
 

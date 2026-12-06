@@ -454,6 +454,196 @@ class AoqSessionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("voice.error", [kind for kind, _payload in emitted])
 
+    async def test_input_selected_and_fallback_events_are_traced(self) -> None:
+        traces = []
+        session = AoqRealtimeSession(
+            lambda *_args: None,
+            lambda *_args, **_kwargs: None,
+            workspace_id="workspace",
+            sdk_dir="/sdk",
+            work_dir="/work",
+            trace=lambda event, **fields: traces.append((event, fields)),
+        )
+        await session.receive({
+            "type": "_aoq.input_selected",
+            "device": "MacBook Air麦克风",
+            "avoided_bluetooth": True,
+        })
+        await session.receive({
+            "type": "_aoq.input_fallback",
+            "device": "MacBook Air麦克风",
+            "reason": "busy",
+        })
+        self.assertEqual(
+            traces,
+            [
+                (
+                    "transport.input_selected",
+                    {
+                        "product_session_id": "",
+                        "transport": "aoq",
+                        "device": "MacBook Air麦克风",
+                        "avoided_bluetooth": True,
+                    },
+                ),
+                (
+                    "transport.input_fallback",
+                    {
+                        "product_session_id": "",
+                        "transport": "aoq",
+                        "device": "MacBook Air麦克风",
+                        "reason": "busy",
+                    },
+                ),
+            ],
+        )
+
+
+class AoqExternalInputTests(unittest.TestCase):
+    def _framework(self):
+        events = []
+        framework = AoqFramework(
+            sdk_dir="/sdk", work_dir="/work", event_callback=events.append
+        )
+        framework.engine = Mock()
+        for method in (
+            "startAudioPlayer_",
+            "startAudioCapture_",
+            "addAudioExternalStream_config_",
+            "pushAudioExternalStreamData_data_",
+            "removeAudioExternalStream_",
+            "enableAudioFrameObserver_audioSource_config_",
+            "enableSendMediaStream_enable_",
+            "stopAudioCapture",
+            "stopAudioPlayer",
+            "disconnect",
+        ):
+            getattr(framework.engine, method).return_value = 0
+        framework._classes = {
+            name: Mock()
+            for name in (
+                "AoqAudioPlaybackConfig",
+                "AoqAudioCaptureConfig",
+                "AoqAudioObserverConfig",
+                "AoqAudioExternalStreamConfig",
+                "AoqAudioFrameData",
+            )
+        }
+        framework.delegate = Mock()
+        self.addCleanup(framework.close)
+        return framework, events
+
+    def test_bluetooth_default_uses_aoq_external_stream_with_zero_playout(self) -> None:
+        from boxagent.infrastructure.audio.input_selection import (
+            CoreAudioInputDevice,
+            InputDeviceDecision,
+        )
+
+        framework, events = self._framework()
+        fake_input = Mock(sample_rate=16000)
+        bt = CoreAudioInputDevice(10, "bt", "AirPods Pro", "bluetooth", is_default=True)
+        decision = InputDeviceDecision(
+            device=CoreAudioInputDevice(80, "bltn", "MacBook Air麦克风", "builtin"),
+            default_device=bt,
+            avoided_bluetooth=True,
+            reason="avoided_bluetooth",
+        )
+        with (
+            patch(
+                "boxagent.infrastructure.runtimes.qwen.aoq.resolve_non_bluetooth_input_decision",
+                return_value=decision,
+            ),
+            patch(
+                "boxagent.infrastructure.audio.input.DeviceInput",
+                return_value=fake_input,
+            ) as factory,
+        ):
+            framework._start_audio_devices(microphone=True, playback=False)
+
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.args[0], "MacBook Air麦克风")
+        capture = framework._classes["AoqAudioCaptureConfig"].alloc.return_value.init.return_value
+        ext_cls = framework._classes["AoqAudioExternalStreamConfig"]
+        ext = ext_cls.alloc.return_value.init.return_value
+        capture.setIsExternal_.assert_called_once_with(True)
+        ext.setTrackType_.assert_called_once_with(0)
+        ext.setCodecType_.assert_called_once_with(1)
+        ext.setChannels_.assert_called_once_with(1)
+        ext.setSampleRate_.assert_called_once_with(16000)
+        ext.setPlayoutVolume_.assert_called_once_with(0)
+        ext.setPublishVolume_.assert_called_once_with(100)
+        ext.setEnable3A_.assert_called_once_with(True)
+        framework.engine.addAudioExternalStream_config_.assert_called_once_with("mic", ext)
+        fake_input.start.assert_called_once()
+        self.assertEqual(
+            events,
+            [
+                {
+                    "type": "_aoq.input_selected",
+                    "device": "MacBook Air麦克风",
+                    "avoided_bluetooth": True,
+                }
+            ],
+        )
+
+        # Gated until enable_audio_send(True) (session.updated).
+        framework._push_external_input_pcm(b"\x01\x02" * 320)
+        framework.engine.pushAudioExternalStreamData_data_.assert_not_called()
+
+        framework.enable_audio_send(True)
+        framework._push_external_input_pcm(b"\x01\x02" * 320)
+        frame = framework._classes["AoqAudioFrameData"].alloc.return_value.init.return_value
+        ptr_arg = frame.setDataPtr_.call_args.args[0]
+        self.assertIsInstance(ptr_arg, int)
+        self.assertGreater(ptr_arg, 0)
+        frame.setDataSize_.assert_called_once_with(640)
+        frame.setNumOfSamples_.assert_called_once_with(320)
+        frame.setBytesPerSample_.assert_called_once_with(2)
+        frame.setNumOfChannels_.assert_called_once_with(1)
+        frame.setSamplesPerSec_.assert_called_once_with(16000)
+        frame.setPushSequence_.assert_called_once_with(1)
+        framework.engine.pushAudioExternalStreamData_data_.assert_called_once_with("mic", frame)
+
+        engine = framework.engine
+        framework.close()
+        fake_input.close.assert_called_once()
+        engine.removeAudioExternalStream_.assert_called_once_with("mic")
+        engine.stopAudioCapture.assert_called_once()
+
+    def test_external_input_failure_gracefully_falls_back_to_native_capture(self) -> None:
+        from boxagent.infrastructure.audio.input_selection import (
+            CoreAudioInputDevice,
+            InputDeviceDecision,
+        )
+
+        framework, events = self._framework()
+        bt = CoreAudioInputDevice(10, "bt", "AirPods Pro", "bluetooth", is_default=True)
+        decision = InputDeviceDecision(
+            device=CoreAudioInputDevice(80, "bltn", "MacBook Air麦克风", "builtin"),
+            default_device=bt,
+            avoided_bluetooth=True,
+            reason="avoided_bluetooth",
+        )
+        with (
+            patch(
+                "boxagent.infrastructure.runtimes.qwen.aoq.resolve_non_bluetooth_input_decision",
+                return_value=decision,
+            ),
+            patch(
+                "boxagent.infrastructure.audio.input.DeviceInput",
+                side_effect=RuntimeError("unplugged"),
+            ),
+        ):
+            framework._start_audio_devices(microphone=True, playback=False)
+
+        capture = framework._classes["AoqAudioCaptureConfig"].alloc.return_value.init.return_value
+        capture.setIsExternal_.assert_called_once_with(False)
+        framework.engine.startAudioCapture_.assert_called_once_with(capture)
+        self.assertEqual(
+            events,
+            [{"type": "_aoq.input_fallback", "device": "MacBook Air麦克风", "reason": "unplugged"}],
+        )
+
 
 class AoqFactoryTests(unittest.TestCase):
     def _settings(self, root, **overrides):

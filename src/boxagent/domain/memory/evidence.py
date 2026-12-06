@@ -28,7 +28,7 @@ def public_memory_items(items: Iterable[object]) -> list[PublicMemoryItem]:
         }
         safe_metadata = {
             key: metadata.get(key) for key in (
-                "source", "session_id", "interaction_id",
+                "source", "speaker", "session_id", "interaction_id",
                 "source_event_id", "source_event_ids", "narrative_level",
                 "checkpoint_id", "jev_mem", "modality", "evidence_id", "episode_id",
                 "evidence_kind", "game", "subject", "aspect", "variant", "game_version",
@@ -38,3 +38,14 @@ def public_memory_items(items: Iterable[object]) -> list[PublicMemoryItem]:
             public["metadata"] = safe_metadata
         result.append(public)
     return result
+
+
+def ordered_recall_sources(
+    anchors: list[PublicMemoryItem], support: list[PublicMemoryItem], order: object,
+) -> list[PublicMemoryItem]:
+    """Present each identified source once, retaining any records lacking a sortable ID."""
+    sources = [*anchors, *support]
+    if not isinstance(order, list):
+        return sources
+    positions = {key: i for i, key in enumerate(order) if isinstance(key, str)}
+    return sorted(sources, key=lambda item: positions.get(item["id"] or "", len(positions)))

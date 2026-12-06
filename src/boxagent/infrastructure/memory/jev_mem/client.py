@@ -4,11 +4,18 @@ import asyncio
 import contextlib
 import json
 import os
+from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from boxagent.core.paths import SOURCE_ROOT
 from boxagent.domain.memory.contracts import MemoryUnavailable
+
+if TYPE_CHECKING:
+    from .core.session_consolidation import ConsolidationPlan, ConsolidationSummary, SessionTurn
+
+STREAM_LIMIT = 16 * 1024 * 1024
 
 
 class JevMemWorker:
@@ -17,7 +24,8 @@ class JevMemWorker:
     def __init__(self, *, python=None, cache_dir=None, backend="auto",
                  workspace=None, decision_api_key="", decision_base_url="",
                  decision_model="",
-                 startup_timeout=90, request_timeout=30, command=None, log_path=None):
+                 startup_timeout=90, request_timeout=30, command=None, log_path=None,
+                 stream_limit: int = STREAM_LIMIT):
         workspace = Path(workspace or Path.cwd())
         self.python = Path(python or workspace / ".runtime/jev-mem-venv/bin/python").expanduser()
         self.cache_dir = Path(cache_dir or workspace / ".runtime/pet/memory/jev-mem").expanduser()
@@ -32,6 +40,7 @@ class JevMemWorker:
         self.decision_base_url = decision_base_url
         self.decision_model = decision_model
         self.log_path = Path(log_path or workspace / ".runtime/pet/memory-worker.log")
+        self.stream_limit = stream_limit
         self.process = None
         self.stderr = None
         self.sequence = 0
@@ -49,7 +58,10 @@ class JevMemWorker:
     def _environment(self) -> dict[str, str]:
         names = ("HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "HF_HOME",
                  "HF_HUB_CACHE", "TRANSFORMERS_CACHE", "XDG_CACHE_HOME",
-                 "BOXAGENT_EMBEDDING_MODEL", "HF_HUB_OFFLINE",
+                 "BOXAGENT_EMBEDDING_MODEL", "BOXAGENT_JEV_BATCH_MODE", "BOXAGENT_JEV_TRAVERSAL_CONCURRENCY",
+                 "BOXAGENT_JEV_TRAVERSAL_POLICY", "BOXAGENT_JEV_ENTITY_HUB_DAMPING",
+                 "BOXAGENT_JEV_SESSION_DIVERSITY", "BOXAGENT_JEV_USE_CLAIMS_CARDS",
+                 "BOXAGENT_JEV_MAX_ENTITY_LINKS", "HF_HUB_OFFLINE",
                  "HF_ENDPOINT", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                  "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "SYSTEMROOT", "WINDIR",
                  "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
@@ -64,7 +76,7 @@ class JevMemWorker:
         elif self.backend == "jev" or (self.backend == "auto" and self.command is None):
             raise MemoryUnavailable(
                 "长期记忆需要决策模型密钥"
-                "（DASHSCOPE_API_KEY + 工作空间，或 TYPESAFE_API_KEY）")
+                "（百炼需要 DASHSCOPE_API_KEY 和工作空间，方舟需要 ARK_API_KEY，TypeSafe 需要 TYPESAFE_API_KEY）")
         env.update(PYTHONPATH=str(SOURCE_ROOT), PYTHONUNBUFFERED="1", PYTHONUTF8="1", TOKENIZERS_PARALLELISM="false",
                    PYTHONDONTWRITEBYTECODE="1")
         return env
@@ -79,6 +91,7 @@ class JevMemWorker:
                 *self._command(), cwd=self.workspace, env=self._environment(),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=self.stderr,
+                limit=self.stream_limit,
             )
             return True
         except Exception:
@@ -129,7 +142,7 @@ class JevMemWorker:
                     error = response.get("error") or {}
                     raise MemoryUnavailable(error.get("message") or "Memory Worker 请求失败")
                 return response.get("result", {})
-            except (TimeoutError, BrokenPipeError, json.JSONDecodeError) as exc:
+            except (TimeoutError, BrokenPipeError, ValueError) as exc:
                 await self._stop_unlocked()
                 raise MemoryUnavailable(f"Memory Worker 协议失败：{type(exc).__name__}") from exc
             except asyncio.CancelledError:
@@ -163,15 +176,45 @@ class JevMemWorker:
             raise ValueError("画面来源 ID 无效")
         return await self._request("forget_episode", evidence_id=evidence_id)
 
-    async def query(self, question, *, top_k=5, mode="deep"):
+    async def consolidate_session(
+        self, plan: "ConsolidationPlan", turns: Sequence["SessionTurn"], *,
+        max_entity_links_per_node: int | None = None, reembed: bool = False,
+    ) -> "ConsolidationSummary":
+        options = (
+            {"max_entity_links_per_node": max_entity_links_per_node}
+            if max_entity_links_per_node is not None else {}
+        )
+        result = await self._request(
+            "consolidate_session", plan=asdict(plan), turns=[asdict(turn) for turn in turns],
+            reembed=reembed, **options,
+        )
+        if not isinstance(result, dict):
+            raise MemoryUnavailable("Invalid consolidation response")
+
+        def count(key: str) -> int:
+            value = result.get(key)
+            if type(value) is not int or value < 0:
+                raise MemoryUnavailable(f"Invalid consolidation response field {key}")
+            return value
+
+        return {
+            "turns_updated": count("turns_updated"), "links_created": count("links_created"),
+            "claims_upserted": count("claims_upserted"), "cards_upserted": count("cards_upserted"),
+            "revision": count("revision"),
+        }
+
+    async def query(self, question: str, *, top_k: int | None = None,
+                    mode: str = "deep", scope: str | None = None) -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question 必须是非空文本")
-        if type(top_k) is not int or not 1 <= top_k <= 50:
+        if top_k is not None and (type(top_k) is not int or not 1 <= top_k <= 50):
             raise ValueError("top_k 必须在 1 到 50 之间")
         if mode not in {"direct", "deep"}:
             raise ValueError("mode 必须是 direct 或 deep")
-        return await self._request("query", question=question, top_k=top_k,
-                                   mode=mode)
+        options: dict[str, object] = {} if top_k is None else {"top_k": top_k}
+        if scope is not None:
+            options["scope"] = scope
+        return await self._request("query", question=question, mode=mode, **options)
 
     async def inspect(self, *, query="", selected_id=None, node_limit=100, edge_limit=200):
         if not isinstance(query, str) or len(query) > 500:

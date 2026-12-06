@@ -41,3 +41,7 @@ def new_memory_job_id() -> str:
 
 def new_skill_draft_id() -> str:
     return "skd_" + uuid.uuid4().hex[:16]
+
+
+def new_memory_activation_id() -> str:
+    return "mact_" + uuid.uuid4().hex[:16]

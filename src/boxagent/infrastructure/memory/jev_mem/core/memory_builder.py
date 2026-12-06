@@ -10,12 +10,14 @@ Handles memory construction from conversation data, including:
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 from collections import defaultdict
 from tqdm import tqdm
 
+from .entity_extraction import extract_entities
 from .trg_memory import TemporalResonanceGraphMemory, Link, LinkType
 from .graph_db import EventNode, SessionNode, NodeType, LinkSubType
 from .episode_segmenter import EpisodeSegmenter, Episode
@@ -126,7 +128,7 @@ class MemoryBuilder:
         self.session_event_map = {}
 
     def build(self, interaction: str, timestamp: datetime | None = None,
-              metadata: dict | None = None) -> EventNode | None:
+              metadata: dict[str, object] | None = None) -> EventNode | None:
         """Explicit Jev-Mem write path; returns the canonical EventNode or None.
 
         Optional admission -> typing -> bounded candidates -> relations -> insertion.
@@ -176,7 +178,10 @@ class MemoryBuilder:
                     "importance": 1.0, "novelty": 1.0, "redundancy": 0.0,
                 }
                 score = 1.0
-        entities = metadata.get("entities", self._simple_entity_extraction(interaction))
+        entities = (
+            metadata["entities"] if "entities" in metadata else
+            self._simple_entity_extraction(interaction, speaker=str(metadata.get("speaker") or ""))
+        )
         if not isinstance(entities, list) or any(not isinstance(e, str) for e in entities):
             raise ValueError("entities must be a list of strings")
         keywords = self.trg.keyword_enricher.extract_keywords(interaction)
@@ -190,7 +195,10 @@ class MemoryBuilder:
         enriched = self.trg.keyword_enricher.enrich_content(interaction, metadata=node.attributes)
         embedding = np.asarray(self.trg.encoder.encode(enriched)).reshape(-1)
         node.embedding_vector = embedding.tolist()
-        candidates = find_candidates(self.trg, node, self.jev_config.candidate_top_k)
+        candidates = find_candidates(
+            self.trg, node, self.jev_config.candidate_top_k,
+            speaker_aware_entity_gating=self.jev_config.speaker_aware_entity_gating,
+        )
         relations = self.write_policy.relations(node, candidates)
         if relations is None:
             self.jev.audit.emit("memory_write_unavailable", operation="relations",
@@ -205,9 +213,6 @@ class MemoryBuilder:
                             admission_enabled=self.jev_config.admission_enabled,
                             memory_type=asdict(memory_type), admission_score=score,
                             temporal_controller="magma", relations_created=dict(relation_counts))
-        interval = self.jev_config.consolidation_interval
-        if interval and not self._consolidating and self._jev_writes % interval == 0:
-            self.consolidate(node.node_id)
         return node
 
     def _store_jev_node(self, node, relations):
@@ -233,6 +238,10 @@ class MemoryBuilder:
                            other.attributes.get("source") == node.attributes.get("source")))]
             temporal_count = self.create_temporal_links(peers, latest_only=True)
             temporal_count += self.create_temporal_proximity_links(peers, latest_only=True)
+            # A failed maintenance decision must leave this write retryable.
+            interval = self.jev_config.consolidation_interval
+            if interval and not self._consolidating and (self._jev_writes + 1) % interval == 0:
+                self.consolidate(node.node_id)
         except Exception:
             self.trg.graph_db.delete_node(node.node_id)
             self.trg.vector_db.delete_vector(node.node_id)
@@ -247,7 +256,9 @@ class MemoryBuilder:
         self.index_event(node_id, interaction, metadata)
         return self.trg.graph_db.get_node(node_id)
 
-    def consolidate(self, memory_id, summarizer=None):
+    def consolidate(
+        self, memory_id: str, summarizer: Callable[[list[str]], str] | None = None,
+    ) -> list[dict[str, object]]:
         """Periodic, non-destructive consolidation; raw evidence always survives.
 
         A supplied System-Two summarizer receives source texts only after Jev
@@ -256,9 +267,12 @@ class MemoryBuilder:
         from .jev_mem_policies import find_candidates, node_state
         import hashlib
         node = self.trg.graph_db.get_node(memory_id)
-        if node is None:
+        if not isinstance(node, EventNode):
             raise ValueError("Unknown memory_id")
-        candidates = find_candidates(self.trg, node, self.jev_config.candidate_top_k)
+        candidates = find_candidates(
+            self.trg, node, self.jev_config.candidate_top_k,
+            speaker_aware_entity_gating=self.jev_config.speaker_aware_entity_gating,
+        )
         if not candidates:
             return []
         from typesafe_sdk import Choice
@@ -312,38 +326,8 @@ class MemoryBuilder:
         self.jev.audit.emit("consolidation", memory_id=node.node_id, decisions=decisions)
         return decisions
 
-    def _simple_entity_extraction(self, text: str) -> List[str]:
-        """
-        Simple fallback entity extraction using regex and heuristics.
-        Used when LLM extraction fails or for image captions.
-        """
-        import re
-        entities = []
-
-        name_pattern = r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\b'
-        potential_names = re.findall(name_pattern, text)
-
-        common_words = {'The', 'This', 'That', 'These', 'Those', 'What', 'When',
-                       'Where', 'Who', 'Why', 'How', 'Image', 'Thanks', 'Wow',
-                       'Yes', 'No', 'Maybe', 'Please', 'Sorry', 'Hello', 'Hi',
-                       'Good', 'Great', 'Nice', 'Sure', 'Okay', 'Well', 'Now'}
-
-        for name in potential_names:
-            if name not in common_words and len(name) > 2:
-                entities.append(name)
-
-        im_pattern = r"I'?m\s+([A-Z][a-z]+)"
-        im_matches = re.findall(im_pattern, text)
-        entities.extend(im_matches)
-
-        seen = set()
-        unique_entities = []
-        for entity in entities:
-            if entity not in seen:
-                seen.add(entity)
-                unique_entities.append(entity)
-
-        return unique_entities[:5]
+    def _simple_entity_extraction(self, text: str, speaker: str = "") -> list[str]:
+        return extract_entities(text, speaker=speaker)
 
     def extract_event(self, turn, session_id: str, timestamp: datetime, prev_turn=None, next_turn=None) -> Dict:
         """

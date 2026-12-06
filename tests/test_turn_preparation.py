@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from boxagent.agent.harness.wechat_tools import WeChatToolGateway
 from boxagent.application.assistant import BoxAgentApplication
@@ -626,6 +626,45 @@ class TurnPreparationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r["type"] for r in sent], ["response.create"])
             self.assertEqual(session.response_context["latest"]["query_id"], "先读最近那条")
             self.assertFalse(session.closed)
+        finally:
+            await session.stop()
+
+    async def test_voice_preparation_overlaps_continuation_grace(self) -> None:
+        now = 100.0
+
+        def monotonic() -> float:
+            return now
+
+        async def record(kind: str, payload: dict[str, object]) -> None:
+            nonlocal now
+            if kind == "user_final":
+                now += 0.5
+                await session.respond_to_query("", query_id="voice-turn")
+
+        create_response = AsyncMock()
+        session = QwenRealtimeSession(
+            None,
+            lambda *_args, **_kwargs: None,
+            host_turn_control=True,
+            conversation_event=record,
+        )
+        try:
+            with (
+                patch("boxagent.infrastructure.runtimes.qwen.realtime.time", monotonic=monotonic),
+                patch.object(session, "_create_response", create_response),
+            ):
+                await session.receive(
+                    {
+                        "type": "conversation.item.input_audio_transcription.completed",
+                        "item_id": "voice-item",
+                        "transcript": "帮我回忆一下",
+                    }
+                )
+                assert session.preparation_task is not None
+                await asyncio.wait_for(session.preparation_task, 0.1)
+            create_response.assert_awaited_once_with(
+                {"kind": "user", "query_id": "voice-turn", "verified_culture_answer": ""}
+            )
         finally:
             await session.stop()
 

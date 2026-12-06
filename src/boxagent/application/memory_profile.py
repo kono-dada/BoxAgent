@@ -17,8 +17,30 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_PREFIXES = (
     "identity.", "preferences.", "constraints.", "goals.",
-    "relationships.", "shared_commitments.",
+    "relationships.", "shared_commitments.", "activities.", "experiences.", "interests.", "topics.",
 )
+
+
+def _item_key(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _append_items(
+    record: BackendRecord, incoming: list[object], memory_id: str,
+) -> tuple[list[object], dict[str, list[str]]]:
+    value = record.get("value")
+    previous: list[object] = value if isinstance(value, list) else [] if value is None else [value]
+    items = {_item_key(item): item for item in previous}
+    previous_sources: dict[str, list[str]] = record.get("item_sources") or {}
+    legacy_sources: list[str] = record.get("source_memory_ids", [])
+    sources = {key: list(previous_sources.get(key, legacy_sources)) for key in items}
+    for item in incoming:
+        key = _item_key(item)
+        items.setdefault(key, item)
+        provenance = sources.setdefault(key, [])
+        if memory_id not in provenance:
+            provenance.append(memory_id)
+    return list(items.values()), sources
 
 
 class JsonProfileStore:
@@ -36,7 +58,9 @@ class JsonProfileStore:
         async with self.lock:
             profile = await asyncio.to_thread(self._read)
             fields = dict(profile.get("fields") or {})
-            changed, removed = [], []
+            changed: list[dict[str, object]] = []
+            removed: list[str] = []
+            dirty = False
             for patch in patches:
                 operation = patch.get("op")
                 path = str(patch.get("path") or "").strip().strip("/").replace("/", ".")
@@ -46,23 +70,50 @@ class JsonProfileStore:
                     if fields.pop(path, None) is not None:
                         removed.append(path)
                     continue
-                if operation not in {"add", "replace"} or "value" not in patch:
+                if operation not in {"add", "append", "replace"} or "value" not in patch:
                     continue
                 value = patch["value"]
                 if not isinstance(value, (str, int, float, bool, list)):
                     continue
                 current = dict(fields.get(path) or {})
-                sources = list(dict.fromkeys([
-                    *current.get("source_memory_ids", []), memory_id]))
+                existing_value = current.get("value")
+                confidence = min(1.0, max(0.0, float(patch.get("confidence", 0.8))))
+                current_sources: list[str] = current.get("source_memory_ids", [])
+                if operation == "append" or (
+                    operation == "add" and isinstance(existing_value, list)
+                    and isinstance(value, (str, list))
+                ):
+                    incoming: list[object] = value if isinstance(value, list) else [value]
+                    if not incoming:
+                        continue
+                    merged, item_sources = _append_items(current, incoming, memory_id)
+                    if merged == existing_value and item_sources == current.get("item_sources"):
+                        continue
+                    sources = list(dict.fromkeys(
+                        source for items in item_sources.values() for source in items
+                    ))
+                    fields[path] = {
+                        "value": merged,
+                        "item_sources": item_sources,
+                        "confidence": confidence,
+                        "source_memory_ids": sources,
+                        "updated_at": time.time(),
+                    }
+                    if merged != existing_value:
+                        changed.append({"path": path, "value": merged})
+                    dirty = True
+                    continue
+                if "item_sources" in current:
+                    current_sources = []
                 fields[path] = {
                     "value": value,
-                    "confidence": min(1.0, max(0.0, float(
-                        patch.get("confidence", 0.8)))),
-                    "source_memory_ids": sources,
+                    "confidence": confidence,
+                    "source_memory_ids": list(dict.fromkeys([*current_sources, memory_id])),
                     "updated_at": time.time(),
                 }
                 changed.append({"path": path, "value": value})
-            if not changed and not removed:
+                dirty = True
+            if not dirty and not removed:
                 return {"version": int(profile.get("version") or 0),
                         "changed": [], "removed": []}
             profile = {"schema_version": 1,
@@ -76,15 +127,44 @@ class JsonProfileStore:
         async with self.lock:
             profile = await asyncio.to_thread(self._read)
             fields, removed = dict(profile.get("fields") or {}), []
+            changed = False
             for path, record in tuple(fields.items()):
-                sources = [item for item in record.get("source_memory_ids", [])
-                           if item != memory_id]
+                old_sources: list[str] = record.get("source_memory_ids", [])
+                sources = [source for source in old_sources if source != memory_id]
+                tracked: dict[str, list[str]] | None = record.get("item_sources")
+                value = record.get("value")
+                if tracked is not None and isinstance(value, list):
+                    remaining: dict[str, list[str]] = {}
+                    items: list[object] = []
+                    for item in value:
+                        key = _item_key(item)
+                        item_sources = [
+                            source for source in tracked.get(key, old_sources)
+                            if source != memory_id
+                        ]
+                        if item_sources:
+                            remaining[key] = item_sources
+                            items.append(item)
+                    if items and (remaining != tracked or sources != old_sources):
+                        fields[path] = {
+                            **record, "value": items, "item_sources": remaining,
+                            "source_memory_ids": list(dict.fromkeys(
+                                source for item_sources in remaining.values()
+                                for source in item_sources
+                            )),
+                        }
+                        changed = True
+                    elif not items:
+                        del fields[path]
+                        removed.append(path)
+                    continue
                 if not sources:
-                    fields.pop(path, None)
+                    del fields[path]
                     removed.append(path)
-                elif len(sources) != len(record.get("source_memory_ids", [])):
+                elif sources != old_sources:
                     fields[path] = {**record, "source_memory_ids": sources}
-            if removed:
+                    changed = True
+            if changed or removed:
                 profile = {"schema_version": 1,
                            "version": int(profile.get("version") or 0) + 1,
                            "fields": fields}
@@ -116,11 +196,13 @@ class DeepSeekProfileConstructor:
     """Generate a bounded JSON Patch only from a successful model response."""
 
     def __init__(self, *, api_key: str = "", base_url: str = "https://api.deepseek.com",
-                 model: str = "deepseek-flash", timeout: float = 12) -> None:
+                 model: str = "deepseek-flash", timeout: float = 12,
+                 on_usage: Callable[[Mapping[str, object]], None] | None = None) -> None:
         self.api_key = str(api_key or "")
         self.base_url = str(base_url).rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.on_usage = on_usage
 
     async def propose(
         self, observation: str, current_fields: Mapping[str, BackendRecord]
@@ -144,7 +226,8 @@ class DeepSeekProfileConstructor:
                 "Only record information explicitly stated by the user.",
                 "Do not infer sensitive traits, diagnoses, politics, income or sexuality.",
                 "Return JSON only: {patches:[{op,path,value,confidence}]}",
-                "Use add, replace, or remove. Keep values compact.",
+                "Use add, append, replace, or remove. Keep values compact.",
+                "Use append for distinct activities, experiences, interests, and topics.",
             ],
         }
         body = json.dumps(
@@ -169,6 +252,9 @@ class DeepSeekProfileConstructor:
                      "Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
             payload = json.loads(response.read())
+        if self.on_usage is not None:
+            usage = payload.get("usage")
+            self.on_usage(usage if isinstance(usage, dict) else {})
         content = payload["choices"][0]["message"]["content"].strip()
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)

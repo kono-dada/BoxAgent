@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Self, TypedDict, Unpack
 
+from boxagent.infrastructure.audio.input import PcmInput
+from boxagent.infrastructure.audio.input_selection import resolve_non_bluetooth_input_decision
 from boxagent.infrastructure.audio.output import PcmOutput
 from boxagent.infrastructure.runtimes.qwen.realtime import (
     MODELS,
@@ -201,6 +203,12 @@ class AoqFramework:
         self.output: PcmOutput | None = None
         self._output_error = False
         self.output_pcm_bytes = 0
+        self.input: PcmInput | None = None
+        self._external_input_stream_id = "mic"
+        self._external_input_active = False
+        self._external_input_sequence = 0
+        self._input_lock = threading.Lock()
+        self._input_error = False
         # Vendor selectors and class allocations are resolved by PyObjC at runtime.
         self.engine: Any = None
         self.delegate: Any = None
@@ -235,6 +243,9 @@ class AoqFramework:
             self._classes = {name: objc.lookUpClass(name) for name in names}
         except Exception as exc:
             raise AoqUnavailable("AOQ Objective-C 接口不完整：" + str(exc)) from exc
+        for optional_name in ("AoqAudioExternalStreamConfig", "AoqAudioFrameData"):
+            with contextlib.suppress(Exception):
+                self._classes[optional_name] = objc.lookUpClass(optional_name)
 
         global _AOQ_DELEGATE_CLASS
         if _AOQ_DELEGATE_CLASS is None:
@@ -443,7 +454,7 @@ class AoqFramework:
             result = int(self.engine.startAudioPlayer_(config))
             if result != 0:
                 raise AoqUnavailable(f"AOQ 扬声器启动失败：{result}")
-        if microphone:
+        if microphone and not self._try_start_external_microphone():
             config = self._classes["AoqAudioCaptureConfig"].alloc().init()
             config.setIsExternal_(False)
             config.setChannel_(1)
@@ -461,6 +472,102 @@ class AoqFramework:
                 True, 3, observer))  # playback
             if result != 0:
                 raise AoqUnavailable(f"AOQ 播放观察器启动失败：{result}")
+
+    def _try_start_external_microphone(self) -> bool:
+        if (
+            "AoqAudioExternalStreamConfig" not in self._classes
+            or "AoqAudioFrameData" not in self._classes
+        ):
+            return False
+        decision = resolve_non_bluetooth_input_decision()
+        if not decision.avoided_bluetooth or decision.device is None:
+            return False
+        device_name = decision.device.name
+        from boxagent.infrastructure.audio.input import DeviceInput
+
+        try:
+            device_input = DeviceInput(
+                device_name,
+                self._push_external_input_pcm,
+                self._external_input_failed,
+                sample_rate=16000,
+                frames_per_buffer=320,
+            )
+        except Exception as exc:
+            self.event_callback({
+                "type": "_aoq.input_fallback",
+                "device": device_name,
+                "reason": str(exc),
+            })
+            return False
+
+        try:
+            capture = self._classes["AoqAudioCaptureConfig"].alloc().init()
+            capture.setIsExternal_(True)
+            capture.setChannel_(1)
+            result = int(self.engine.startAudioCapture_(capture))
+            if result != 0:
+                raise AoqUnavailable(f"AOQ 外部采集模式启动失败：{result}")
+
+            ext = self._classes["AoqAudioExternalStreamConfig"].alloc().init()
+            ext.setTrackType_(0)  # AoqTrackTypeAudio
+            ext.setCodecType_(1)  # AoqEncoderTypeAudioPCM
+            ext.setChannels_(1)
+            ext.setSampleRate_(16000)
+            ext.setPlayoutVolume_(0)  # Publish only; never loop mic back to headphones.
+            ext.setPublishVolume_(100)
+            ext.setMaxBufferDuration_(1000)
+            ext.setEnable3A_(True)
+            result = int(self.engine.addAudioExternalStream_config_(
+                self._external_input_stream_id, ext))
+            if result != 0:
+                raise AoqUnavailable(f"AOQ 外部音频流添加失败：{result}")
+
+            with self._input_lock:
+                self.input = device_input
+                self._external_input_active = True
+                self._external_input_sequence = 0
+            self.event_callback({
+                "type": "_aoq.input_selected",
+                "device": device_name,
+                "avoided_bluetooth": True,
+            })
+            device_input.start()
+            return True
+        except BaseException:
+            with contextlib.suppress(Exception):
+                device_input.close()
+            raise
+
+    def _push_external_input_pcm(self, pcm: bytes) -> None:
+        if not pcm or len(pcm) % 2:
+            return
+        with self._input_lock:
+            if self._closed or not self._external_input_active or self.engine is None:
+                return
+            if not self._media_enabled:
+                return
+            self._external_input_sequence += 1
+            sequence = self._external_input_sequence
+            engine = self.engine
+            frame_cls = self._classes["AoqAudioFrameData"]
+            # Keep ctypes buffer alive across the Objective-C call because dataPtr is raw void*.
+            buf = ctypes.create_string_buffer(pcm, len(pcm))
+            frame = frame_cls.alloc().init()
+            frame.setDataPtr_(ctypes.addressof(buf))
+            frame.setDataSize_(len(pcm))
+            frame.setNumOfSamples_(len(pcm) // 2)
+            frame.setBytesPerSample_(2)
+            frame.setNumOfChannels_(1)
+            frame.setSamplesPerSec_(16000)
+            frame.setPushSequence_(sequence)
+            frame.setTimeStamp_(int(time.monotonic() * 1000))
+            engine.pushAudioExternalStreamData_data_(self._external_input_stream_id, frame)
+
+    def _external_input_failed(self, message: str) -> None:
+        if not self._closed and not self._input_error:
+            self._input_error = True
+            self.event_callback({"type": "_aoq.warning", "code": -1, "message": message})
 
     def enable_audio_send(self, enabled: bool) -> None:
         if self.engine is None or self._closed:
@@ -502,15 +609,24 @@ class AoqFramework:
             self.playback_callback(False)
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        with self._input_lock:
+            if self._closed:
+                return
+            self._closed = True
+            ext_input, self.input = self.input, None
+            ext_active, self._external_input_active = self._external_input_active, False
         self.mark_playback_idle()
+        if ext_input is not None:
+            with contextlib.suppress(Exception):
+                ext_input.close()
         engine, self.engine = self.engine, None
         if engine is not None:
             if self.output is not None:
                 with contextlib.suppress(Exception):
                     engine.setAudioFrameObserver_(None)
+            if ext_active:
+                with contextlib.suppress(Exception):
+                    engine.removeAudioExternalStream_(self._external_input_stream_id)
             for method in (engine.stopAudioCapture, engine.stopAudioPlayer,
                            engine.disconnect):
                 with contextlib.suppress(Exception):
@@ -697,6 +813,22 @@ class AoqRealtimeSession(QwenRealtimeSession):
         kind = event.get("type")
         if kind == "_aoq.output_selected":
             self.trace("transport.output_selected", transport="aoq", device=event.get("device"))
+            return
+        if kind == "_aoq.input_selected":
+            self.trace(
+                "transport.input_selected",
+                transport="aoq",
+                device=event.get("device"),
+                avoided_bluetooth=event.get("avoided_bluetooth"),
+            )
+            return
+        if kind == "_aoq.input_fallback":
+            self.trace(
+                "transport.input_fallback",
+                transport="aoq",
+                device=event.get("device"),
+                reason=event.get("reason"),
+            )
             return
         if kind == "_aoq.output_error":
             self.trace("transport.output_error", transport="aoq", message=event.get("message"))

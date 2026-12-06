@@ -453,6 +453,7 @@ class _RealtimeOptions(TypedDict, total=False):
     host_turn_control: bool
     response_ack_timeout: float
     voice_response_grace: float
+    overlap_grace_with_preparation: bool
     delegation_review: Callable[[str, str], Awaitable[bool]] | None
 
 
@@ -481,6 +482,7 @@ class QwenRealtimeSession:
         host_turn_control: bool = False,
         response_ack_timeout: float = 8.0,
         voice_response_grace: float = 0.3,
+        overlap_grace_with_preparation: bool = True,
         delegation_review: Callable[[str, str], Awaitable[bool]] | None = None,
     ) -> None:
         self.handle_tool, self.emit = handle_tool, emit
@@ -516,6 +518,7 @@ class QwenRealtimeSession:
         self.item_waiters: dict[str, asyncio.Future[str | None]] = {}
         self.delete_waiters: dict[str, asyncio.Future[bool]] = {}
         self.preparation_task: asyncio.Task[None] | None = None
+        self.voice_response_not_before = 0.0
         self.asr_items: set[str] = set()
         self.ws: ClientConnection | None = None
         self.audio: _Playback | None = None
@@ -552,6 +555,7 @@ class QwenRealtimeSession:
         self.response_ack_timeout = response_ack_timeout
         self.response_ack_deadline = 0.0
         self.voice_response_grace = voice_response_grace
+        self.overlap_grace_with_preparation = overlap_grace_with_preparation
         self.response_context: dict[str | None, _ResponseOrigin] = {}
         self.call_queries: dict[str, str] = {}
         self.notification_responses: dict[str | None, str] = {}
@@ -990,6 +994,7 @@ class QwenRealtimeSession:
             self.emit("voice.user_text", user_text=transcript)
             if self.host_turn_control:
                 if transcript.strip():
+                    self.voice_response_not_before = time.monotonic() + self.voice_response_grace
                     self.preparation_task = asyncio.create_task(self._prepare_voice_query(
                         transcript, event.get("item_id")))
                     self.deliveries.add(self.preparation_task)
@@ -1391,10 +1396,13 @@ class QwenRealtimeSession:
 
     async def respond_to_query(self, packet: str, *, query_id: str) -> None:
         if asyncio.current_task() is self.preparation_task:
-            # Persist ASR fragments immediately, but let a brief continuation
-            # supersede response preparation before a request reaches AOQ.
-            # A resumed utterance cancels this task without losing its transcript.
-            await asyncio.sleep(self.voice_response_grace)
+            # A resumed utterance can cancel this turn during preparation or
+            # the remaining grace period, before its reference is sent.
+            grace = self.voice_response_grace
+            if self.overlap_grace_with_preparation:
+                grace = self.voice_response_not_before - time.monotonic()
+            if grace > 0:
+                await asyncio.sleep(grace)
         async with self.delivery_lock:
             await self.expire_reference()
             self.current_query_id = query_id

@@ -262,8 +262,8 @@ class EngineServer:
             return await application.remember_memory(
                 params.get("content", ""), source=params.get("source", "explicit"))
         if method == "recall_memory":
-            return await application.recall_memory(
-                params.get("query", ""), top_k=int(params.get("top_k", 5)))
+            top_k = int(params["top_k"]) if "top_k" in params else None
+            return await application.recall_memory(params.get("query", ""), top_k=top_k)
         if method == "forget_memory":
             return await application.forget_memory(params.get("memory_ids") or [])
         if method == "context_snapshot":
@@ -274,6 +274,8 @@ class EngineServer:
                 str(params.get("session_id") or ""), int(params.get("seq") or 0))
         if method == "memory_snapshot":
             return await application.memory_snapshot(**params)
+        if method == "memory_activation":
+            return application.memory_activation()
         if method == "memory_evidence":
             memory_id = params.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip() or len(memory_id) > 200:
