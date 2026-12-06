@@ -3,7 +3,7 @@ export interface Capability { state: 'checking' | 'ready' | 'missing' | 'invalid
 export interface StartupSnapshot {
   mode: 'checking' | 'needs_setup' | 'repair' | 'ready' | 'degraded';
   onboarding: { version: number; completed: boolean; step: Step; completedAt: string | null };
-  credentials: { dashscope: boolean; deepseek: boolean; workspace: string; provider: 'deepseek' | 'codex'; wechatEnabled?: boolean; wechatConfigured?: boolean };
+  credentials: { dashscope: boolean; deepseek: boolean; workspace: string; provider: 'deepseek' | 'codex'; embeddingKeepMultimodal?: boolean; wechatEnabled?: boolean; wechatConfigured?: boolean };
   wechat?: { client: Capability; reading: Capability; listening: Capability; sending: Capability; downloadAvailable: boolean };
   capabilities: Record<string, Capability>;
   permissions: { microphone: string; speech: string; screen: string; accessibility: boolean };

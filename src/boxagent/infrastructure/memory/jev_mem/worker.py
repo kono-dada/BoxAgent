@@ -279,7 +279,9 @@ class _SourceIndex:
         self, records: dict[StructuredRecord, str], texts: dict[str, str],
         nodes: Mapping[str, EventNode], vector_db: object,
     ) -> _SourceVectors | None:
-        encode = getattr(self.encoder, "encode_batch", None)
+        encode = getattr(self.encoder, "encode_document", None)
+        if not callable(encode):
+            encode = getattr(self.encoder, "encode_batch", None)
         if not callable(encode):
             encode = getattr(self.encoder, "encode", None)
         if not records or not callable(encode):
@@ -317,7 +319,9 @@ class _SourceIndex:
         self, question: str, row_indices: list[int],
     ) -> list[tuple[float, float]] | None:
         """Score both channels with a single local query embedding."""
-        encode = getattr(self.encoder, "encode", None)
+        encode = getattr(self.encoder, "encode_query", None)
+        if not callable(encode):
+            encode = getattr(self.encoder, "encode", None)
         if not row_indices or self.vectors is None or not callable(encode):
             return None
         try:

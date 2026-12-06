@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from boxagent.core.atomic_directory import install_directory
 
 from .claim_store import ClaimCardStore, sync_directory
 from .graph_db import EventNode
@@ -18,6 +21,8 @@ if TYPE_CHECKING:
 
 _STAGE = ".session-memory-staging"
 _PENDING = ".session-memory-pending"
+_VECTOR_SWAP = ".replace-vector-directory"
+_VECTOR_INSTALL = ".session-install-vectors"
 
 
 class PendingMemoryCommit(RuntimeError):
@@ -32,10 +37,25 @@ def recover_memory_transaction(cache: Path) -> None:
         shutil.rmtree(stage)
     if not pending.is_dir():
         return
+    swap_vectors = (pending / _VECTOR_SWAP).is_file()
+    if swap_vectors:
+        temporary_dir = cache / _VECTOR_INSTALL
+        if temporary_dir.is_dir():
+            shutil.rmtree(temporary_dir)
+        shutil.copytree(pending / "vectors", temporary_dir)
+        try:
+            _sync_artifacts(temporary_dir)
+            install_directory(temporary_dir, cache / "vectors")
+            sync_directory(cache)
+        finally:
+            if temporary_dir.is_dir():
+                shutil.rmtree(temporary_dir)
     for source in sorted(pending.rglob("*")):
-        if not source.is_file():
+        relative = source.relative_to(pending)
+        if (not source.is_file()
+                or (swap_vectors and relative.parts[0] in {"vectors", _VECTOR_SWAP})):
             continue
-        target = cache / source.relative_to(pending)
+        target = cache / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f".session-install-{target.name}")
         shutil.copy2(source, temporary)
@@ -60,30 +80,45 @@ def publish_memory_checkpoint(system: JevMemSystem, store: ClaimCardStore) -> No
     cache = Path(builder.cache_dir)
     if store.path.parent.resolve() != cache.resolve():
         raise ValueError("The claim sidecar must share the graph cache directory")
-    cache.mkdir(parents=True, exist_ok=True)
-    stage, pending = cache / _STAGE, cache / _PENDING
-    # A process can leave an unpublished stage behind if killed before rename.
-    if stage.exists():
-        shutil.rmtree(stage)
-    stage.mkdir(mode=0o700)
-    try:
+    def write(stage: Path) -> None:
         try:
             system.save_memory(str(stage))
         finally:
             builder.cache_dir = cache
         if store.has_entries() or store.path.exists():
             store.save(stage / store.path.name)
-        for artifact in stage.rglob("*"):
-            if artifact.is_file():
-                with artifact.open("rb") as stream:
-                    os.fsync(stream.fileno())
-        for directory in sorted(
-            (path for path in stage.rglob("*") if path.is_dir()),
-            key=lambda path: len(path.parts),
-            reverse=True,
-        ):
-            sync_directory(directory)
-        sync_directory(stage)
+
+    publish_memory_artifacts(cache, write)
+
+
+def _sync_artifacts(stage: Path) -> None:
+    for artifact in stage.rglob("*"):
+        if artifact.is_file():
+            with artifact.open("rb") as stream:
+                os.fsync(stream.fileno())
+    for directory in sorted(
+        (path for path in stage.rglob("*") if path.is_dir()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        sync_directory(directory)
+    sync_directory(stage)
+
+
+def publish_memory_artifacts(
+    cache: Path, write: Callable[[Path], None], *, swap_vectors: bool = False,
+) -> None:
+    """Publish prepared artifacts with a durable redo journal shared by all loads."""
+    cache.mkdir(parents=True, exist_ok=True)
+    recover_memory_transaction(cache)
+    stage, pending = cache / _STAGE, cache / _PENDING
+    stage.mkdir(mode=0o700)
+    try:
+        write(stage)
+        if (swap_vectors and sys.platform in {"darwin", "linux"}
+                and (stage / "vectors").is_dir()):
+            (stage / _VECTOR_SWAP).touch()
+        _sync_artifacts(stage)
         os.replace(stage, pending)
     finally:
         if stage.exists():

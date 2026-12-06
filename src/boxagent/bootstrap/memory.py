@@ -2,6 +2,7 @@
 
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 from boxagent.application.memory import DisabledMemoryModule, MemoryModule
@@ -27,6 +28,7 @@ from boxagent.domain.memory.visual import VisualEpisodeBackend, VisualEvidence, 
 from boxagent.infrastructure.context.intent import IntentReference
 from boxagent.infrastructure.context.task_continuation import TaskContinuationReviewer
 from boxagent.infrastructure.memory import JevMemWorker
+from boxagent.infrastructure.memory.embedding_model import EMBEDDING_MARKER
 from boxagent.infrastructure.memory.jev_mem.deepseek_transport import DeepSeekSessionTransport
 from boxagent.infrastructure.memory.jev_mem.extraction_payloads import SESSION_PROMPT_VERSION
 from boxagent.infrastructure.memory.jev_mem.local_extractor import DeepSeekSessionExtractor
@@ -69,6 +71,8 @@ def create_memory_module(
         and os.environ.get("BOXAGENT_JEV_USE_CLAIMS_CARDS", "1").strip().lower()
         not in {"0", "false"}
     )
+    model_dir = os.environ.get("BOXAGENT_EMBEDDING_MODEL")
+    installed_encoder = model_dir and (Path(model_dir) / EMBEDDING_MARKER).is_file()
     backend = backend_override if backend_override is not None else JevMemWorker(
         python=app_settings.jev_mem_python,
         cache_dir=app_settings.jev_mem_cache,
@@ -79,6 +83,8 @@ def create_memory_module(
         decision_model=app_settings.decision_model,
         log_path=app_settings.log_dir / "memory/worker.log",
         durable_remember=consolidate_sessions,
+        # Cold start can rebuild a legacy graph before replying to the prewarm.
+        startup_timeout=900 if installed_encoder else 90,
     )
     profile_store = JsonProfileStore(
         app_settings.data_dir / "memory/projections/profile.json")

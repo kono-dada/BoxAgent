@@ -193,7 +193,8 @@ class MemoryBuilder:
                         "memory_type": asdict(memory_type), "controller": "mock" if self.jev_config.jev_mock else self.jev_config.decision_backend}})
         node.attributes["temporal_references"] = self.temporal_parser.describe_references(interaction, timestamp)
         enriched = self.trg.keyword_enricher.enrich_content(interaction, metadata=node.attributes)
-        embedding = np.asarray(self.trg.encoder.encode(enriched)).reshape(-1)
+        encoder = self.trg.encoder
+        embedding = np.asarray(getattr(encoder, "encode_document", encoder.encode)(enriched)).reshape(-1)
         node.embedding_vector = embedding.tolist()
         candidates = find_candidates(
             self.trg, node, self.jev_config.candidate_top_k,
@@ -517,7 +518,6 @@ class MemoryBuilder:
             Episode node ID
         """
         from .graph_db import EpisodeNode
-        from .vector_db import VectorEncoder
 
         episode_node = EpisodeNode(
             node_id=episode.episode_id,
@@ -535,11 +535,9 @@ class MemoryBuilder:
             }
         )
 
-        if self.embedding_model == 'openai':
-            encoder = VectorEncoder(model_name='text-embedding-3-small', use_openai=True)
-        else:
-            encoder = VectorEncoder(model_name='all-MiniLM-L6-v2', use_openai=False)
-        embeddings = encoder.encode(f"{episode.title} {episode.content}")
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
+        embeddings = encode_document(f"{episode.title} {episode.content}")
         episode_node.embedding_vector = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
         self.trg.graph_db.add_node(episode_node)
@@ -561,14 +559,11 @@ class MemoryBuilder:
         Args:
             sample: LoCoMoSample object with session_summary data
         """
-        from .vector_db import VectorEncoder
 
         session_summaries = sample.session_summary
 
-        if self.embedding_model == 'openai':
-            encoder = VectorEncoder(model_name='text-embedding-3-small', use_openai=True)
-        else:
-            encoder = VectorEncoder(model_name='all-MiniLM-L6-v2', use_openai=False)
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
 
         for session_id in sorted(sample.conversation.sessions.keys()):
             session = sample.conversation.sessions[session_id]
@@ -589,7 +584,7 @@ class MemoryBuilder:
                 }
             )
 
-            embeddings = encoder.encode(summary_text)
+            embeddings = encode_document(summary_text)
             session_node.embedding_vector = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
             self.trg.graph_db.add_node(session_node)
@@ -821,10 +816,10 @@ class MemoryBuilder:
     def create_semantic_links(self, nodes: List[str], top_k: int = 3) -> int:
         """Create semantic links between nodes."""
         created = 0
-        from .vector_db import VectorEncoder
         import numpy as np
 
-        encoder = VectorEncoder()
+        encoder = self.trg.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
 
         for node_id in nodes:
             node = self.trg.graph_db.get_node(node_id)
@@ -837,7 +832,7 @@ class MemoryBuilder:
                     embedding = np.array(embedding, dtype=np.float32)
             else:
                 node_text = str(node.content_narrative) if hasattr(node, 'content_narrative') else str(node)
-                embeddings = encoder.encode(node_text)
+                embeddings = encode_document(node_text)
                 embedding = embeddings[0] if len(embeddings.shape) > 1 else embeddings
 
             similar_ids = self.trg.vector_db.search(
@@ -1331,18 +1326,19 @@ class MemoryBuilder:
 
         logger.info(f"Memory saved to {self.cache_dir}")
 
-    def load(self, cache_dir=None):
+    def load(self, cache_dir: str | Path | None = None) -> None:
         """Load memory from cache directory."""
+        from .memory_transaction import recover_memory_transaction
+
         source_dir = Path(cache_dir) if cache_dir is not None else self.cache_dir
+        recover_memory_transaction(source_dir)
         graph_path = source_dir / "graph.json"
         if graph_path.exists():
             from .cache_compat import validate_cached_backend
             validate_cached_backend(source_dir, self.jev_config)
             self.trg.graph_db.load(str(graph_path))
 
-        vector_path = source_dir / "vectors"
-        if vector_path.exists():
-            self.trg.vector_db.load(str(vector_path))
+        self.trg.load_vectors(source_dir)
 
         index_path = source_dir / "keyword_index.json"
         if index_path.exists():

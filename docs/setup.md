@@ -203,6 +203,18 @@ Mac 菜单栏的 BoxAgent 图标直接提供语音和陪玩操作，也可用 `�
 
 Jev-Mem 源码已经随 BoxAgent 固定在 `boxagent/infrastructure/memory/jev_mem/`，不再从 `.runtime/` 克隆或导入源码。独立解释器默认位于 `.runtime/jev-mem-venv/bin/python`，只负责隔离重型依赖；新安装的持久化目录为 `.runtime/pet/memory/jev-mem`。可分别用 `BOXAGENT_JEV_MEM_PYTHON` 和 `BOXAGENT_JEV_MEM_CACHE` 覆盖；已有 `.runtime/pet/memory/jev` 时会继续读取旧 Store，避免升级后看不到已有记忆。
 
+安装版 Onboarding 固定下载 `google/embeddinggemma-2` 的修订版 `f9972ac22e696a105c482202646979e33e4b5a1e`，默认仅保留文本权重（约 552 MB），在 Apple Silicon CPU 上生成 768 维向量。首次下载会临时占用完整模型所需的空间。勾选「保留完整模型权重」会保留约 1.45 GB 的检查点，供后续支持图像或音频检索时使用。当前记忆检索使用文本。已有 MiniLM 模型的安装会回到「本地组件」准备新版模型。
+
+源码模式可从仓库根目录使用同一准备入口。若自定义了 `BOXAGENT_DATA_DIR`，同时调整命令中的 `--data`。需要完整权重时，在命令前设置 `BOXAGENT_EMBEDDING_KEEP_MULTIMODAL=1`。
+
+```sh
+PYTHONPATH="$PWD/src" .runtime/jev-mem-venv/bin/python \
+  -m boxagent.entrypoints.startup_probe prepare-memory \
+  --data "$PWD/.runtime/pet" --model "$PWD/.runtime/pet/models/qwen3.5-0.8b-mlx"
+```
+
+运行时会读取该数据目录的 `models/embedding`，也可用 `BOXAGENT_EMBEDDING_MODEL` 指向另一个本地模型。旧索引和内存中的图节点向量会在首次加载时一起重建，原文、节点 ID、边及事实和主题的来源引用保留。准备好完整权重后可继续复用已经生成的文本索引。大型历史的首次加载可能较慢。
+
 真实记忆后端使用 `BOXAGENT_JEV_MEM_BACKEND=jev`。`BOXAGENT_DECISION_PROVIDER=auto` 在配置 DashScope Key / Workspace 时优先阿里云百炼 `decision-model`，否则选择 TypeSafe.ai；可显式设置 `aliyun` 或 `typesafe`，后者需要 `TYPESAFE_API_KEY`。记忆决策与回合前意图估计共用所选服务，分别使用 Worker。意图参考默认开启，最多等待 400 ms，`BOXAGENT_INTENT_REFERENCE=0` 仅关闭意图参考。mock System-One 只验证协议，不代表生产记忆质量。
 
 百炼预览版 `decision-model-preview` 于 2026 年 12 月 14 日停服。产品默认使用正式版，按输入 Token 计费，与语音共用 DashScope Key、Workspace 和地域。安装版 Onboarding 用一条合成文本单独验证决策权限。安装版已保存的预览版配置会迁移到正式版，源码运行若显式设置了预览版，请更新本地 `BOXAGENT_DECISION_MODEL`。

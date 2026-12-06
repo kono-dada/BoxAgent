@@ -5,6 +5,7 @@ from pathlib import Path
 from boxagent.infrastructure.memory.jev_mem.core.memory_builder import MemoryBuilder
 from boxagent.infrastructure.memory.jev_mem.core.query_engine import QueryEngine
 from boxagent.infrastructure.memory.jev_mem.core.jev_mem_config import JevMemConfig
+from boxagent.infrastructure.memory.jev_mem.core.vector_db import VectorDBInterface
 
 
 class JevMemSystem:
@@ -16,11 +17,14 @@ class JevMemSystem:
             cache_dir=str(self.cache_dir), llm_model=model, embedding_model=embedding_model, jev_config=config)
         self.trg_memory = self.memory_builder.trg
         self.graph_db = self.trg_memory.graph_db
-        self.vector_db = self.trg_memory.vector_db
         self.llm_controller = self.memory_builder.llm_controller
         self.answer_formatter = self.memory_builder.answer_formatter
         self.query_engine = QueryEngine(self.trg_memory, self.memory_builder.node_index,
                                        jev_config=self.memory_builder.jev_config, jev_client=self.memory_builder.jev)
+
+    @property
+    def vector_db(self) -> VectorDBInterface:
+        return self.trg_memory.vector_db
 
     def build_memory_from_conversation(self, conversation_data):
         """Accept raw observations; LoCoMo samples use the existing sample builder."""

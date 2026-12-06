@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/57a0d029-2d58-42e5-9f1e-dfe7e535314e
 | 全双工语音 | 随时说话、自然插话；AOQ 优先提供回声消除与降噪，WebSocket 可降级使用 |
 | 后台 Computer Use | 对话不中断的情况下操作 macOS 应用，任务完成后主动通知 |
 | 统一会话上下文 | 文字、语音、Qwen 与任务 Runtime 共享同一个持久 Product Session |
-| 长期记忆 | Jev-Mem 自动判断值得保存的信息，支持画像、叙事记忆和主动召回 |
+| 长期记忆 | Jev-Mem 自动判断值得保存的信息，用本地 EmbeddingGemma 2 检索文字记忆，支持画像、叙事记忆和主动召回 |
 | Skill 系统 | 管理内置与用户 Skill，也可以从真实任务轨迹生成并安装 Skill 草稿 |
 | 桌宠与伙伴控制台 | Electron 统一管理 3D 桌宠、React 对话小窗、任务展示和伙伴控制台 |
 | 摄像头视频对话 | 聊天框一键开关摄像头；画面辅助同一条 Qwen 语音会话，独立深色视频小窗 |
@@ -76,7 +76,7 @@ flowchart LR
 
 ## 快速开始
 
-下面是日常源码开发的步骤。要从源码打开 Onboarding 并配置自己的微信，见 [微信源码接入](docs/wechat-onboarding.md#同事从仓库本地运行2026-11-20)。要测试独立 App 的 Onboarding 或自己构建 DMG，见 [macOS 安装与发包](docs/macos-distribution.md)。
+下面是日常源码开发的步骤。要从源码打开 Onboarding 并配置自己的微信，见 [微信源码接入](docs/wechat-onboarding.md#同事从仓库本地运行2026-11-20)。要测试独立 App 的 Onboarding 或自己构建 DMG，见 [macOS 安装与发包](docs/macos-distribution.md)。安装版在本地组件步骤准备 EmbeddingGemma 2，首次打开旧记忆库时会按原有节点重建索引。源码模式的模型准备命令见 [Jev-Mem Worker](docs/setup.md#jev-mem-worker)。
 
 ### 1. 准备环境
 

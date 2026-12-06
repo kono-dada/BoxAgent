@@ -28,6 +28,7 @@ const errors: Record<string, string> = {
   invalid_configuration: '配置格式不正确，请检查输入。', invalid_workspace: 'Workspace ID 只能包含字母、数字和连字符。',
   packaged_inputs_invalid: '安装包资源不完整，请重新下载 BoxAgent。',
   disk_space_low: '磁盘空间不足，准备组件建议保留至少 6 GB。',
+  embedding_missing: '请先准备新版文本记忆模型。',
   model_hash_mismatch: '模型文件校验失败，请重新下载。',
   engine_start_failed: '后台服务未能启动。引导仍可使用，请重试或打开诊断日志。',
   component_process_failed: '组件准备或检查失败，请重试并查看诊断日志。',
@@ -187,6 +188,11 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
           <ComponentCard state={state} name="vision" />
         </div>
         <p className="setup-storage-note"><HardDrive size={13} aria-hidden="true" /><span>{t('模型下载需要联网 · 建议保留 6 GB 空间')}</span></p>
+        {state?.packaged && <label className="setup-storage-note setup-embedding-option">
+          <input type="checkbox" checked={Boolean(state.credentials.embeddingKeepMultimodal)} disabled={busy}
+            onChange={event => void action('save', { BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: event.currentTarget.checked ? '1' : '0' })} />
+          <span>{t('保留完整模型权重（约 1.45 GB，用于未来图像与音频检索）。默认仅保留文本权重（约 552 MB）。')}</span>
+        </label>}
         <details className="setup-details setup-component-details"><summary>{t('查看组件状态')}<ChevronDown size={12} aria-hidden="true" /></summary>
           <Status state={state} names={localComponents} />
           <p>{t('组件依赖已随安装包提供，模型下载需要联网。建议保留至少 6 GB 可用空间。')}</p>

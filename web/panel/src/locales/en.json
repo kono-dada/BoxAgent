@@ -40,6 +40,8 @@
   "保存并验证": "Save and verify",
   "准备独立的运行环境、记忆索引和默认视觉模型。组件依赖随安装包提供，模型准备需要联网。": "Prepare isolated runtimes, memory indexing, and the default vision model. Dependencies are bundled; model preparation needs internet access.",
   "建议至少保留 6 GB 可用空间。首次必须完成记忆与视觉组件；日常启动会复用已准备的环境。": "Keep at least 6 GB free. Memory and vision components are required for first setup. Later launches reuse prepared environments.",
+  "保留完整模型权重（约 1.45 GB，用于未来图像与音频检索）。默认仅保留文本权重（约 552 MB）。": "Keep full model weights (about 1.45 GB) for future image and audio search. Text weights use about 552 MB by default.",
+  "请先准备新版文本记忆模型。": "Prepare the updated text memory model first.",
   "准备或修复组件": "Prepare or repair components",
   "重新检查": "Check again",
   "按需要授权。麦克风可以稍后开启，未授权时仍可使用文字。": "Grant permissions as needed. You can enable the microphone later and use text in the meantime.",

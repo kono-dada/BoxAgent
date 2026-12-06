@@ -38,12 +38,16 @@ from .graph_db import (
 )
 
 from .vector_db import (
+    FAISSVectorDB,
+    NumpyVectorDB,
     VectorDBInterface,
     VectorEncoder,
     create_vector_db
 )
 
 from .keyword_enrichment import KeywordEnricher
+from .memory_transaction import recover_memory_transaction
+from .vector_reindex import load_vector_views
 
 
 try:
@@ -113,6 +117,7 @@ class TemporalResonanceGraphMemory:
         self.vector_db = vector_db or create_vector_db(
             backend="auto",
             dimension=self.encoder.dimension,
+            embedding_model=getattr(self.encoder, "model_identifier", ""),
             persist_path=str(Path(persist_dir) / "vectors") if persist_dir else None
         )
 
@@ -201,7 +206,7 @@ class TemporalResonanceGraphMemory:
         )
 
         # Generate embedding from enriched content
-        embedding = self.encoder.encode(enriched_content)
+        embedding = getattr(self.encoder, "encode_document", self.encoder.encode)(enriched_content)
         if len(embedding.shape) == 2:
             embedding = embedding[0]  # Extract the first (and only) embedding
         event_node.embedding_vector = embedding.tolist()
@@ -257,7 +262,7 @@ class TemporalResonanceGraphMemory:
         enriched_query = self.keyword_enricher.enrich_query(query_text)
 
         # Generate query embedding from enriched query
-        query_embedding = self.encoder.encode(enriched_query)
+        query_embedding = getattr(self.encoder, "encode_query", self.encoder.encode)(enriched_query)
         if len(query_embedding.shape) == 2:
             query_embedding = query_embedding[0]  # Extract the first (and only) embedding
 
@@ -537,7 +542,7 @@ class TemporalResonanceGraphMemory:
 
         # Vector indexing (fast)
         if self.encoder and self.vector_db:
-            embedding = self.encoder.encode(interaction)
+            embedding = getattr(self.encoder, "encode_document", self.encoder.encode)(interaction)
             if len(embedding.shape) == 2:
                 embedding = embedding[0]
             event_node.embedding_vector = embedding.tolist()
@@ -914,7 +919,7 @@ class TemporalResonanceGraphMemory:
         )
 
         # Generate embedding for narrative - encoder returns 2D array, we need first element
-        embedding = self.encoder.encode(narrative_node.content_narrative)
+        embedding = getattr(self.encoder, "encode_document", self.encoder.encode)(narrative_node.content_narrative)
         if len(embedding.shape) == 2:
             embedding = embedding[0]  # Extract the first (and only) embedding
         narrative_node.embedding_vector = embedding.tolist()
@@ -945,15 +950,13 @@ class TemporalResonanceGraphMemory:
         if not load_path or not load_path.exists():
             raise ValueError(f"Load path {load_path} does not exist")
 
+        recover_memory_transaction(load_path)
         # Load graph database
         graph_file = load_path / "graph.json"
         if graph_file.exists() and isinstance(self.graph_db, NetworkXGraphDB):
             self.graph_db.import_from_json(str(graph_file))
 
-        # Load vector database
-        vector_path = load_path / "vectors"
-        if vector_path.exists():
-            self.vector_db.load(str(vector_path))
+        self.load_vectors(load_path)
 
         # Load statistics
         stats_file = load_path / "stats.json"
@@ -962,6 +965,16 @@ class TemporalResonanceGraphMemory:
                 self.stats = json.load(f)
 
         self.logger.info(f"TRG memory loaded from {load_path}")
+
+    def load_vectors(self, cache: Path) -> None:
+        if (getattr(self.encoder, "model_identifier", "")
+                and isinstance(self.graph_db, NetworkXGraphDB)
+                and isinstance(self.vector_db, (FAISSVectorDB, NumpyVectorDB))):
+            self.vector_db = load_vector_views(
+                cache, self.graph_db, self.vector_db, self.encoder, self.keyword_enricher,
+            )
+        elif (cache / "vectors").exists():
+            self.vector_db.load(str(cache / "vectors"))
 
     def get_statistics(self) -> Dict[str, Any]:
         """Get system statistics"""

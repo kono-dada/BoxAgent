@@ -46,6 +46,8 @@ class PackagedRuntime {
       BOXAGENT_RESOURCE_ROOT: p.root, BOXAGENT_ENGINE_WATCH: '0', BOXAGENT_JEV_MEM_BACKEND: 'jev',
       PYTHONPATH: p.pythonSource,
       BOXAGENT_WECHAT_ENABLED: config.BOXAGENT_WECHAT_ENABLED === '1' ? '1' : '0',
+      BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: ['1', 'true', 'yes', 'on']
+        .includes((effective.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL ?? '').trim().toLowerCase()) ? '1' : '0',
       BOXAGENT_JEV_MEM_PYTHON: p.jevPython, BOXAGENT_PERCEPTION_PYTHON: p.visionPython,
       BOXAGENT_PERCEPTION_MODEL: p.model, BOXAGENT_EMBEDDING_MODEL: path.join(p.data, 'models/embedding'),
       BOXAGENT_AOQ_SDK_DIR: path.join(p.resources, 'native/aoq'),
@@ -53,9 +55,22 @@ class PackagedRuntime {
       PYTHONPYCACHEPREFIX: path.join(p.runtime, 'pycache'), PYTHONUNBUFFERED: '1' };
   }
   async probe(python, component, config = {}, signal) {
-    await this.execute(python, ['-m', 'boxagent.entrypoints.startup_probe', component,
-      '--data', this.paths.data, '--model', this.paths.model],
-    { env: this.environment(config), cwd: this.paths.root, signal, timeout: 180000 });
+    const output = await this.execute(python, ['-m', 'boxagent.entrypoints.startup_probe', component,
+      '--data', this.paths.data, '--model', this.paths.model], {
+      env: this.environment(config), cwd: this.paths.root, signal,
+      timeout: component === 'prepare-memory' ? 15 * 60 * 1000 : 180000,
+      acceptedExitCodes: [0, 1],
+    });
+    let result;
+    try { result = JSON.parse(output.trim().split(/\r?\n/).at(-1)); }
+    catch { throw Error('component_process_failed'); }
+    if (result?.state === 'ready') return;
+    const codes = ['python_version_mismatch', 'embedding_missing', 'vision_model_missing', `${component}_probe_failed`];
+    throw Error(codes.includes(result?.code) ? result.code : 'component_process_failed');
+  }
+  async prepareMemory(python, config, signal) {
+    this.progress({ component: 'embedding', phase: 'downloading' });
+    await this.probe(python, 'prepare-memory', config, signal);
   }
   async install(config, signal) {
     const inputs = await this.inputs(); // Verify all inputs before modifying any environment.
@@ -74,7 +89,17 @@ class PackagedRuntime {
           await this.probe(python, group === 'jev' ? 'memory' : group, config, signal);
           this.progress({ component: group, phase: 'ready' });
           continue;
-        } catch { /* repair below */ }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (group === 'jev' && error.message === 'embedding_missing') {
+            // Model upgrades reuse the verified Python environment.
+            await this.prepareMemory(python, config, signal);
+            await this.probe(python, 'memory', config, signal);
+            this.progress({ component: group, phase: 'ready' });
+            continue;
+          }
+          // A failing runtime check can be repaired by synchronizing its dependencies again.
+        }
       }
       this.progress({ component: group, phase: 'installing' });
       // Never delete product data. A partial dependency environment has no success marker.
@@ -86,24 +111,17 @@ class PackagedRuntime {
         '--no-index', '--find-links', path.join(p.resources, 'python-dependencies', group, 'wheels'),
         '--require-hashes', path.join(p.resources, 'python-dependencies', group, 'requirements.lock')],
       { env, signal, timeout: 15 * 60 * 1000, progress: () => this.progress({ component: group, phase: 'installing' }) });
-      let checked = false;
-      if (group === 'jev') {
-        try {
-          this.progress({ component: group, phase: 'checking' });
-          await this.probe(python, 'memory', config, signal);
-          checked = true;
-        } catch (error) {
-          if (signal.aborted) throw error;
-          this.progress({ component: 'embedding', phase: 'downloading' });
-          await this.probe(python, 'prepare-memory', config, signal);
-        }
-      }
       if (group === 'vision') {
         const manifest = await fs.readFile(path.join(p.root, 'scripts/model-manifests/qwen3.5-0.8b-mlx.manifest.tsv'), 'utf8');
         await downloadModel(manifest, p.model, { signal, progress: this.progress });
       }
       this.progress({ component: group, phase: 'checking' });
-      if (!checked) await this.probe(python, group === 'jev' ? 'memory' : group, config, signal);
+      try { await this.probe(python, group === 'jev' ? 'memory' : group, config, signal); }
+      catch (error) {
+        if (group !== 'jev' || error.message !== 'embedding_missing') throw error;
+        await this.prepareMemory(python, config, signal);
+        await this.probe(python, 'memory', config, signal);
+      }
       await atomicWrite(marker, desired);
       this.progress({ component: group, phase: 'ready' });
     }
@@ -111,11 +129,11 @@ class PackagedRuntime {
   async localStatus(config, signal, components = ['core', 'memory', 'vision']) {
     const p = this.paths;
     const result = {};
-    for (const [name, python, component] of [['core', p.python, 'core'], ['memory', p.jevPython, 'memory'], ['vision', p.visionPython, 'vision']]) {
+    for (const [name, python] of [['core', p.python], ['memory', p.jevPython], ['embedding', p.jevPython], ['vision', p.visionPython]]) {
       if (!components.includes(name)) continue;
       try {
         if (p.packaged) {
-          const group = name === 'memory' ? 'jev' : name;
+          const group = ['memory', 'embedding'].includes(name) ? 'jev' : name;
           const marker = await readJson(path.join(p.runtime, group, 'boxagent-runtime.json'), null);
           if (marker?.base && !await sameRuntimeBase(marker.base, path.join(p.resources, 'python/bin/python3')))
             throw Error('component_runtime_relocated');
@@ -124,9 +142,12 @@ class PackagedRuntime {
           const manifest = await fs.readFile(path.join(p.root, 'scripts/model-manifests/qwen3.5-0.8b-mlx.manifest.tsv'), 'utf8');
           if (!await verifyModel(manifest, p.model)) throw Error('vision_model_missing');
         }
-        await this.probe(python, component, config, signal);
+        await this.probe(python, name, config, signal);
         result[name] = { state: 'ready', code: '' };
-      } catch (error) { result[name] = { state: 'unavailable', code: error.message }; }
+      } catch (error) {
+        result[name] = { state: error.message === 'embedding_missing' ? 'missing' : 'unavailable',
+          code: error.message };
+      }
     }
     return result;
   }

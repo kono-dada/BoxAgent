@@ -549,9 +549,11 @@ def apply_consolidation_plan(
     if reembed:
         import numpy as np
 
+        encoder = system.trg_memory.encoder
+        encode_document = getattr(encoder, "encode_document", encoder.encode)
         encoded = {
             key: np.asarray(
-                system.trg_memory.encoder.encode(
+                encode_document(
                     keywords.enrich_content(nodes[key].content_narrative, metadata=attrs),
                 )
             ).reshape(-1)

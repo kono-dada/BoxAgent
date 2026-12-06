@@ -1069,7 +1069,7 @@ class QueryEngine:
         import numpy as np
 
         # Get query embedding
-        query_embedding = self.trg.encoder.encode(question)
+        query_embedding = getattr(self.trg.encoder, "encode_query", self.trg.encoder.encode)(question)
         if len(query_embedding.shape) == 2:
             query_embedding = query_embedding[0]
 
@@ -1164,7 +1164,7 @@ class QueryEngine:
                    if len(w) > 2 and w not in {'the', 'a', 'an', 'is', 'was', 'what', 'when', 'where', 'who', 'how', 'did'}]
 
         enriched_question = self.keyword_enricher.enrich_query(question)
-        query_embedding = self.trg.encoder.encode([enriched_question])[0]
+        query_embedding = getattr(self.trg.encoder, "encode_query", self.trg.encoder.encode)([enriched_question])[0]
 
         visited = set()
         result_nodes = []
@@ -1178,7 +1178,7 @@ class QueryEngine:
                 content = node.summary
 
             if content:
-                node_embedding = self.trg.encoder.encode([content])[0]
+                node_embedding = getattr(self.trg.encoder, "encode_document", self.trg.encoder.encode)([content])[0]
                 similarity = self._cosine_similarity(query_embedding, node_embedding)
                 queue.append((node, similarity, 0, similarity))
 
@@ -1221,7 +1221,7 @@ class QueryEngine:
                     neighbor_content = neighbor.summary
 
                 if neighbor_content:
-                    neighbor_emb = self.trg.encoder.encode([neighbor_content])[0]
+                    neighbor_emb = getattr(self.trg.encoder, "encode_document", self.trg.encoder.encode)([neighbor_content])[0]
                     neighbor_sim = self._cosine_similarity(query_embedding, neighbor_emb)
                     encodings_done += 1
 

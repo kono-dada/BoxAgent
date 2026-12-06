@@ -63,11 +63,19 @@ class StartupCoordinator {
       this.mode = this.state.completed ? 'repair' : 'needs_setup';
       const configured = this.summary.dashscope && this.summary.deepseek && this.summary.workspace && this.summary.provider === 'deepseek';
       if (this.state.completed && !configured) this.state = { ...this.state, step: 'providers' };
-      // Returning users already passed the complete gate. Start their companion
-      // after core/Engine health; model initialization is a setup/repair check.
-      await this.refreshLocal(signal, this.state.completed && !this.state.decisionVerificationPending ? ['core'] : undefined);
+      const returning = this.state.completed && !this.state.decisionVerificationPending;
+      const components = returning ? (this.paths.packaged ? ['core', 'embedding'] : ['core']) : undefined;
+      await this.refreshLocal(signal, components);
+      // Returning users check only the embedding receipt. A model load belongs
+      // to installation and the Engine rather than the startup check.
+      if (returning && configured && this.paths.packaged && this.capabilities.embedding?.state !== 'ready') {
+        this.capabilities.memory = this.capabilities.embedding ?? { state: 'missing', code: 'embedding_missing' };
+        this.state = { ...this.state, step: 'components' };
+        await atomicWrite(this.stateFile, this.state);
+        return;
+      }
       // No API calls or permission requests until the user chooses to validate.
-      if (this.state.completed && !this.state.decisionVerificationPending && configured && this.capabilities.engine?.state === 'ready') {
+      if (returning && configured && this.capabilities.engine?.state === 'ready') {
         const permissions = this.permissions.snapshot();
         const missing = ['microphone', 'speech', 'screen', 'accessibility']
           .some(name => permissions[name] !== 'granted' && permissions[name] !== true);
@@ -93,10 +101,12 @@ class StartupCoordinator {
     this.capabilities.desktop = { state: tools.codex && tools.client ? 'ready' : 'missing', code: tools.codex && tools.client ? '' : 'desktop_tools_missing' };
     this.capabilities = { ...this.capabilities, ...await this.runtime.localStatus(config, signal, components) };
     if (signal.aborted) return;
-    if (this.capabilities.core?.state === 'ready') {
+    const embeddingUpgrade = (components?.includes('embedding') && this.capabilities.embedding?.state !== 'ready') ||
+      this.capabilities.memory?.code === 'embedding_missing';
+    if (this.capabilities.core?.state === 'ready' && !embeddingUpgrade) {
       try { await this.ensureEngine(this.runtime.environment(resolved)); this.capabilities.engine = { state: 'ready', code: '' }; }
       catch { this.capabilities.engine = { state: 'unavailable', code: 'engine_start_failed' }; }
-    } else this.capabilities.engine = { state: 'missing', code: 'core_missing' };
+    } else this.capabilities.engine = { state: 'missing', code: embeddingUpgrade ? 'embedding_missing' : 'core_missing' };
     if (!config.DASHSCOPE_API_KEY || !config.BOXAGENT_DASHSCOPE_WORKSPACE_ID)
       this.capabilities.qwen = { state: 'missing', code: 'qwen_configuration_missing' };
     this.summary = await this.credentials.summary();
@@ -112,6 +122,10 @@ class StartupCoordinator {
       } else if (method === 'save') {
         if (Object.keys(params).some(key => key.startsWith('BOXAGENT_WECHAT_'))) throw Error('invalid_configuration');
         await this.credentials.save(params);
+        if (Object.keys(params).length === 1 && Object.hasOwn(params, 'BOXAGENT_EMBEDDING_KEEP_MULTIMODAL')) {
+          await this.refreshLocal(signal, ['memory']);
+          return;
+        }
         this.capabilities.qwen = { state: 'checking', code: 'validation_required' };
         this.capabilities.task = { state: 'checking', code: 'validation_required' };
         this.capabilities.decision = { state: 'checking', code: 'validation_required' };

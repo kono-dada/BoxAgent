@@ -18,22 +18,10 @@ except ImportError:
     BM25_AVAILABLE = False
 
 try:
-    from sentence_transformers import SentenceTransformer
-    SENTENCE_TRANSFORMER_AVAILABLE = True
-except ImportError:
-    SENTENCE_TRANSFORMER_AVAILABLE = False
-
-try:
     from sklearn.metrics.pairwise import cosine_similarity
     SKLEARN_AVAILABLE = True
 except ImportError:
     SKLEARN_AVAILABLE = False
-
-try:
-    from transformers import AutoModel, AutoTokenizer
-    TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    TRANSFORMERS_AVAILABLE = False
 
 try:
     from nltk.tokenize import word_tokenize
@@ -308,6 +296,8 @@ class HybridRetriever:
             model_name: Name of the SentenceTransformer model to use
             alpha: Weight for combining BM25 and semantic scores (0 = only BM25, 1 = only semantic)
         """
+        from sentence_transformers import SentenceTransformer
+
         self.model = SentenceTransformer(model_name, device=local_model_device())
         self.alpha = alpha
         self.bm25 = None
@@ -446,6 +436,8 @@ class SimpleEmbeddingRetriever:
         Args:
             model_name: Name of the SentenceTransformer model to use
         """
+        from sentence_transformers import SentenceTransformer
+
         self.model = SentenceTransformer(model_name, device=local_model_device())
         self.corpus = []
         self.embeddings = None

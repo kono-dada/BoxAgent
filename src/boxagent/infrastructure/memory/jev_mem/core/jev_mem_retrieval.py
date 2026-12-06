@@ -239,7 +239,7 @@ class RetrievalController:
             if hasattr(trg.encoder, "encode_with_timeout"):
                 embedding = trg.encoder.encode_with_timeout(enriched, budget.remaining_seconds())
             else:
-                embedding = trg.encoder.encode(enriched)
+                embedding = getattr(trg.encoder, "encode_query", trg.encoder.encode)(enriched)
             query_vector = np.asarray(embedding).reshape(-1)
             if budget.remaining_seconds() > 0:
                 ranked = []

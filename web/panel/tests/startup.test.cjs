@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { resolvePaths } = require('../startup/paths.cjs');
+const { PackagedRuntime } = require('../startup/runtime.cjs');
 const { CredentialStore } = require('../startup/credentials.cjs');
 const { readState, atomicWrite } = require('../startup/store.cjs');
 const { StartupCoordinator } = require('../startup/coordinator.cjs');
@@ -38,7 +39,7 @@ test('upgraded completed users review missing permissions without repeating keys
     paths: { data, root: data, packaged: true }, credentials,
     permissionReviewIdentity: current,
     permissions: { snapshot: () => ({ microphone: 'not-determined', speech: 'denied', screen: 'denied', accessibility: false }), refresh: async () => {} },
-    runtime: { localStatus: async (_config, _signal, names) => { checked.push(names); return { core: { state: 'ready', code: '' } }; }, environment: value => value },
+    runtime: { localStatus: async (_config, _signal, names) => { checked.push(names); return { embedding: { state: 'ready', code: '' }, core: { state: 'ready', code: '' } }; }, environment: value => value },
     detectTools: async () => ({}), wechat: { snapshot: () => ({}), manifest: async () => {} },
     ensureEngine: async () => {}, enterDesktop: async () => { entered++; }, broadcast() {},
     validate: async () => { validations++; throw Error('must not call cloud validation'); },
@@ -51,7 +52,7 @@ test('upgraded completed users review missing permissions without repeating keys
   assert.equal(review.onboarding.step, 'permissions');
   assert.equal(review.permissionRepair, true);
   assert.equal(entered, 0, 'no silent entry with invalidated permissions');
-  assert.deepEqual(checked, [['core']]);
+  assert.deepEqual(checked, [['core', 'embedding']]);
   const finished = await first.request('finish-permission-review');
   assert.equal(finished.error, '');
   assert.equal(entered, 1);
@@ -74,7 +75,7 @@ test('a completed app with effective permissions resumes directly and a fresh in
   let entered = 0;
   const coordinator = new StartupCoordinator({ paths: { data, root: data, packaged: true }, credentials,
     permissionReviewIdentity: 'a'.repeat(64), permissions: { snapshot: () => ({ microphone: 'granted', speech: 'granted', screen: 'granted', accessibility: true }) },
-    runtime: { localStatus: async () => ({ core: { state: 'ready', code: '' } }), environment: value => value },
+    runtime: { localStatus: async () => ({ embedding: { state: 'ready', code: '' }, core: { state: 'ready', code: '' } }), environment: value => value },
     detectTools: async () => ({}), wechat: { snapshot: () => ({}), manifest: async () => {} },
     ensureEngine: async () => {}, enterDesktop: async () => { entered++; }, broadcast() {} });
   assert.equal((await coordinator.request('finish-permission-review')).error, 'invalid_setup_method');
@@ -342,12 +343,12 @@ test('returning users start after core/Engine checks without reloading large mod
     permissions: { snapshot: () => ({}) }, runtime: {
       localStatus: async (_config, _signal, components) => {
         checked.push(...components);
-        return { core: { state: 'ready', code: '' } };
+        return { embedding: { state: 'ready', code: '' }, core: { state: 'ready', code: '' } };
       }, environment: value => value }, ensureEngine: async () => {}, stopEngine: async () => {},
     enterDesktop: async () => { opened++; }, broadcast: () => {} });
   await atomicWrite(coordinator.stateFile, { version: 1, completed: true, step: 'ready', completedAt: new Date().toISOString() });
   const snapshot = await coordinator.start();
-  assert.deepEqual(checked, ['core']);
+  assert.deepEqual(checked, ['core', 'embedding']);
   assert.equal(opened, 1);
   assert.equal(snapshot.capabilities.engine.state, 'ready');
   assert.equal(snapshot.canComplete, false, 'Must not fabricate model readiness');
@@ -438,4 +439,58 @@ test('unfinished onboarding resumes its saved step and verifies saved keys only 
   assert.equal((await coordinator.request('complete')).onboarding.completed, true);
   assert.equal(validations, 1);
   assert.equal(opened, 1);
+});
+
+test('embedding download has a 15-minute deadline and preserves the chosen storage mode', async t => {
+  const { data, credentials } = await fixture(t);
+  const paths = { data, root: data, runtime: data, resources: data, model: data, pythonSource: data };
+  const calls = [];
+  const runtime = new PackagedRuntime(paths, { execute: async (_python, args, options) => {
+    const component = args[2];
+    calls.push({ component, timeout: options.timeout, keep: options.env.BOXAGENT_EMBEDDING_KEEP_MULTIMODAL });
+    return JSON.stringify(component === 'embedding'
+      ? { state: 'missing', code: 'embedding_missing' } : { state: 'ready', code: '' });
+  } });
+  assert.equal((await credentials.summary()).embeddingKeepMultimodal, false);
+  for (const invalid of ['', 'true', 'yes', '2']) {
+    await assert.rejects(credentials.save({ BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: invalid }), /invalid_configuration/);
+  }
+  await credentials.save({ BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: '1' });
+  const config = await new CredentialStore(credentials.file, encryption).load();
+  assert.equal((await credentials.summary()).embeddingKeepMultimodal, true);
+  for (const component of ['prepare-memory', 'core', 'memory', 'vision']) await runtime.probe('/unused', component, config);
+  await assert.rejects(runtime.probe('/unused', 'embedding', config), /embedding_missing/);
+  assert.deepEqual(calls.map(call => call.timeout), [900000, 180000, 180000, 180000, 180000]);
+  assert.ok(calls.every(call => call.keep === '1'));
+  await credentials.save({ BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: '0' });
+  assert.equal((await credentials.summary()).embeddingKeepMultimodal, false);
+  assert.equal(runtime.environment(await credentials.load()).BOXAGENT_EMBEDDING_KEEP_MULTIMODAL, '0');
+});
+
+test('previously completed users repair a missing embedding before the Engine starts', async t => {
+  const { data, credentials } = await fixture(t);
+  await credentials.save({ DASHSCOPE_API_KEY: 'qwen', DEEPSEEK_API_KEY: 'deepseek',
+    BOXAGENT_DASHSCOPE_WORKSPACE_ID: 'workspace' });
+  const ready = { state: 'ready', code: '' };
+  const missing = { state: 'missing', code: 'embedding_missing' };
+  let starts = 0;
+  const coordinator = new StartupCoordinator({ paths: { data, root: data, packaged: true }, credentials,
+    permissions: { snapshot: () => ({}) }, detectTools: async () => ({}),
+    wechat: { snapshot: () => ({}), manifest: async () => {} },
+    runtime: { localStatus: async () => ({ core: ready, embedding: missing, memory: missing }),
+      environment: value => value },
+    ensureEngine: async () => { starts++; }, stopEngine: async () => {}, enterDesktop: async () => { assert.fail('desktop opened'); },
+    broadcast: () => {},
+  });
+  await atomicWrite(coordinator.stateFile, { version: 1, completed: true, step: 'ready', completedAt: '2026-12-01T00:00:00Z' });
+  const startup = await coordinator.start();
+  assert.equal(starts, 0);
+  assert.equal(startup.mode, 'repair');
+  assert.equal(startup.onboarding.step, 'components');
+  assert.equal(startup.capabilities.memory.code, 'embedding_missing');
+
+  coordinator.capabilities.decision = ready;
+  const after = await coordinator.request('save', { BOXAGENT_EMBEDDING_KEEP_MULTIMODAL: '1' });
+  assert.equal(after.credentials.embeddingKeepMultimodal, true);
+  assert.equal(after.capabilities.decision.state, 'ready');
 });

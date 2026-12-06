@@ -36,7 +36,7 @@ app.whenReady().then(async () => {
     detectTools: async () => ({ codex: '/fixture/codex', client: '/fixture/SkyComputerUseClient' }),
     permissions: { snapshot: () => ({ microphone: granted ? 'granted' : 'denied', speech: speechGranted ? 'granted' : 'not-determined', screen: 'denied', accessibility: false }),
       request: async permission => { if (permission === 'speech') speechGranted = true; else granted = true; } },
-    runtime: { localStatus: async () => ({ core: ready(), memory: ready(), vision: ready() }), environment: value => value,
+    runtime: { localStatus: async () => ({ core: ready(), embedding: ready(), memory: ready(), vision: ready() }), environment: value => value,
       install: async (_config, signal) => {
         coordinator.progress = { component: 'vision-model', phase: 'downloading', bytes: 64 * 1024 ** 2, total: 256 * 1024 ** 2 };
         coordinator.emit();
@@ -164,6 +164,15 @@ app.whenReady().then(async () => {
   await waitFor(`document.querySelector('h1')?.textContent === '本地组件'`);
   await checkLayout();
   await capture('components');
+  const embeddingToggle = "document.querySelector('.setup-embedding-option input')";
+  assert.equal(await evaluate(`${embeddingToggle}.checked`), false);
+  await evaluate(`${embeddingToggle}.click()`);
+  await waitFor(`!${embeddingToggle}.disabled && ${embeddingToggle}.checked`);
+  assert.equal((await credentials.load()).BOXAGENT_EMBEDDING_KEEP_MULTIMODAL, '1');
+  await evaluate(`${embeddingToggle}.click()`);
+  await waitFor(`!${embeddingToggle}.disabled && !${embeddingToggle}.checked`);
+  assert.equal((await credentials.load()).BOXAGENT_EMBEDDING_KEEP_MULTIMODAL, '0');
+  await checkLayout();
   await evaluate(`document.querySelector('footer .setup-primary').click()`);
   await waitFor(`Boolean(document.querySelector('progress'))`);
   assert.equal(await evaluate(`document.querySelector('progress').position`), .25);
