@@ -28,7 +28,7 @@ BoxAgent 的源码安装面向 Apple Silicon macOS。以下规范对应当前安
 
 保留已在使用的 `uv-cache`、记忆环境和运行组件路径，避免迁移破坏现有进程。虚拟环境的激活文件和命令入口含绝对路径；更换仓库位置后应重新安装，不能直接搬运环境。
 
-`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，系统显示名称与图标为 BoxAgent；独立控制台 `pnpm --dir web/panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份与 ad-hoc 签名，源运行时/图标不变则不重复构建，依赖文件不被改写。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
+`启动桌宠.command` 准备并复用 `.runtime/desktop/BoxAgent.app`，为与安装版（`com.boxagent.desktop`）隔离权限，源码运行包使用独立 Bundle ID `com.boxagent.desktop.dev`（显示名 `BoxAgent Dev`）；独立控制台 `pnpm --dir web/panel start` 共用该本机 bundle。它基于依赖内 Electron.app 复制后设置产品身份，默认自动检测本机钥匙串的 `BoxAgent Local Dev` 证书签名（也可通过 `BOXAGENT_SIGN_IDENTITY` 指定），找不到时回退 ad-hoc 签名，源运行时/图标/签名不变则不重复构建，依赖文件不被改写。固定本地证书建法见 [macOS 本地开发包稳定签名指南](macos-local-signing.md)。仍通过启动脚本注入 Python 和产品数据目录；此 bundle 不是独立发行包。
 
 ## 桌宠宿主与语音
 
@@ -71,7 +71,7 @@ sh scripts/run-local.sh
 
 微信接入仍需要本机开发配置；此脚本不会自动解密首次向导保存的微信凭据。新同事首次接入和带向导源码运行的资源准备，见 [微信接入说明](wechat-onboarding.md#同事从仓库本地运行2026-11-20)。复用数据目录不代表已经启用微信。
 
-本地脚本启动后，通过菜单「BoxAgent → 设置与权限…」检查当前进程的麦克风、语音识别、屏幕录制和辅助功能状态。检查不会弹出授权请求；点击相应权限按钮才会申请。状态也写入 `<BOXAGENT_DATA_DIR>/logs/local-permissions.json`，不包含凭据或画面。系统设置中的同名条目不代表当前运行进程一定已有授权；录屏／辅助功能变更后可能需要退出，再执行同一个启动脚本。
+本地脚本启动后不再强制弹出阻塞式权限弹窗，你可按需使用，或通过菜单「BoxAgent → 设置与权限…」（`⌘ + ,`）打开「伙伴控制台 → 设置 → 语音与桌面」里的常驻「系统权限（macOS）」卡片检查并逐项申请麦克风、语音识别、屏幕录制和辅助功能权限。检查本身不会弹出授权请求；点击「前往授权」才会申请或跳转系统设置。状态也写入 `<BOXAGENT_DATA_DIR>/logs/local-permissions.json`，不包含凭据或画面。系统设置中的同名条目不代表当前运行进程一定已有授权；录屏／辅助功能变更后可能需要退出，再执行同一个启动脚本。
 
 源码 checkout 默认将 Agent 后端运行在独立 Engine 进程，并监视后端 Python 文件。
 后端变更会触发 Engine 重启，Electron 窗口和菜单栏保持不变。正在执行的任务、语音和
@@ -112,7 +112,7 @@ Codex App Server 调用 DeepSeek API；设为 `codex` 时，同一执行器通�
 
 脚本使用同一个启动入口，只检查 `DEEPSEEK_API_KEY` 是否存在；具体密钥由 Python 配置层读取并传给 App Server 子进程。可用 `BOXAGENT_DEEPSEEK_MODEL` 覆盖默认的 `deepseek-flash`，其他参数可直接追加在脚本后。双击 `启动桌宠.command` 与 Codex 项目运行按钮也调用同一入口。
 
-macOS 源码入口会准备 `.runtime/desktop/BoxAgent.app`，再通过 LaunchServices 启动，使系统权限归属 BoxAgent；不需要先制作 DMG。请使用 `./scripts/run-pet.sh`，不要绕过入口直接运行 App 内的二进制。由 IDE 直接拉起进程可能把权限责任归给 IDE；本机曾因此在 IDE 缺少语音识别用途声明时触发 TCC 强制终止。源码版与安装版目前均可能使用临时签名，构建更新后仍可能需要重新授权。麦克风用于语音，屏幕录制用于本地截图；电脑操作还依赖执行组件获得所需系统权限。产品内的自动／手动授权不是 macOS 权限开关。
+macOS 源码入口会准备 `.runtime/desktop/BoxAgent.app`，再通过 LaunchServices 启动，使系统权限归属 BoxAgent；不需要先制作 DMG。请使用 `./scripts/run-pet.sh`，不要绕过入口直接运行 App 内的二进制。由 IDE 直接拉起进程可能把权限责任归给 IDE；本机曾因此在 IDE 缺少语音识别用途声明时触发 TCC 强制终止。未配置固定证书的临时签名在构建更新后仍可能需要重新授权，开发者可按 [macOS 本地开发包稳定签名指南](macos-local-signing.md) 建一次 `BoxAgent Local Dev` 证书以实现只授权一次。麦克风用于语音，屏幕录制用于本地截图；电脑操作还依赖执行组件获得所需系统权限。产品内的自动／手动授权不是 macOS 权限开关。
 
 ## 本地窗口摘要
 
