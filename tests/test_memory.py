@@ -630,6 +630,42 @@ class LegacyMigrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProjectionAndRecallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explorer_profile_keeps_full_values_and_drops_deleted_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonProfileStore(Path(directory) / "profile.json")
+            backend = RecordingBackend()
+            projector = ProfileProjector(store, DeepSeekProfileConstructor())
+            context = MemoryContextProvider(backend, store)
+            module = MemoryModule(
+                MemoryService(backend, profile_projector=projector), context=context,
+            )
+            name_path = "identity.preferred_name"
+            note_path = "preferences.communication.detail"
+            long_value = "甲" * 2400
+            for memory_id, name in (("old-name", "李勇"), ("new-name", "Leon")):
+                backend.nodes.append({
+                    "id": memory_id, "type": "EVENT", "content": name, "metadata": {},
+                })
+                await store.apply(
+                    [{"op": "replace", "path": name_path, "value": name}], memory_id=memory_id,
+                )
+            await store.apply(
+                [{"op": "add", "path": note_path, "value": long_value}], memory_id="note",
+            )
+            snapshot = await module.snapshot()
+            assert snapshot["claims"] == snapshot["cards"] == []
+            assert snapshot["profile"]["version"] == 3
+            name, note = snapshot["profile"]["fields"]
+            assert name["value"] == "Leon" and name["source_memory_ids"] == ["new-name"]
+            assert note["value"] == long_value and note["updated_at"] > 0
+            assert len((await context.profile_snapshot(limit=1))["fields"]) == 1
+            assert note_path not in await context.stable_profile()
+
+            await module.delete_node("new-name")
+            refreshed = await module.snapshot()
+            assert refreshed["profile"]["version"] == 4
+            assert refreshed["profile"]["fields"] == [note]
+
     async def test_profile_build_and_delete(self):
         with tempfile.TemporaryDirectory() as directory:
             store = JsonProfileStore(Path(directory) / "profile.json")

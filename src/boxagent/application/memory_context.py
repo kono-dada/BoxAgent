@@ -8,6 +8,7 @@ from typing import TypedDict
 
 from boxagent.application.memory_profile import JsonProfileStore
 from boxagent.domain.memory.contracts import BackendRecord, MemoryBackend
+from boxagent.domain.memory.policy import contains_secret
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,34 @@ class MemoryContextProvider:
         self.backend = backend
         self.profile_store = profile_store
         self.recall_timeout = recall_timeout
+
+    async def profile_snapshot(self, *, limit: int = 200) -> dict[str, object]:
+        if self.profile_store is None:
+            return {"version": 0, "fields": []}
+        profile = await self.profile_store.load()
+        version: object = profile.get("version")
+        fields: object = profile.get("fields")
+        selected: list[dict[str, object]] = []
+        if isinstance(fields, dict):
+            for path in sorted(key for key in fields if isinstance(key, str)):
+                if len(selected) >= limit:
+                    break
+                record: object = fields[path]
+                if not isinstance(record, dict):
+                    continue
+                raw_ids: object = record.get("source_memory_ids")
+                source_ids = list(dict.fromkeys(
+                    item.strip() for item in raw_ids if isinstance(item, str)
+                    and 0 < len(item.strip()) <= 200 and not contains_secret(item)
+                )) if isinstance(raw_ids, list) else []
+                selected.append({
+                    "path": path,
+                    "value": record.get("value"),
+                    "confidence": record.get("confidence"),
+                    "updated_at": record.get("updated_at"),
+                    "source_memory_ids": source_ids,
+                })
+        return {"version": version if type(version) is int else 0, "fields": selected}
 
     async def stable_profile(self, *, character_budget: int = 2000) -> str:
         packet = await self.refresh_stable_profile(

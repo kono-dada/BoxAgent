@@ -548,6 +548,90 @@ def _worker(system: OfflineSystem, cache: Path) -> Worker:
     return worker
 
 
+def test_inspect_includes_grounded_claim_history_and_cards(tmp_path: Path) -> None:
+    system = OfflineSystem(tmp_path)
+    for node_id, alias in (
+        ("original", "D1:1"), ("correction", "D2:1"), ("other-a", "D3:1"), ("other-b", "D3:1"),
+    ):
+        system.graph_db.add_node(_event(node_id, "s1", alias, []))
+    pending = _event("pending", "s2", "D4:1", [])
+    pending.attributes["source_episode_status"] = "pending"
+    system.graph_db.add_node(pending)
+    worker = _worker(system, tmp_path)
+    store = worker.claim_store
+    assert store is not None
+    original = store.upsert_claim(
+        subject="用户", predicate="nickname", value="李勇", source_ids=["D1:1"],
+        valid_from="2026-11-20",
+    )
+    correction = store.upsert_claim(
+        subject="用户", predicate="nickname", value="Leon", source_ids=["correction", "D2:1"],
+        valid_from="2026-12-01",
+    )
+    card = store.upsert_topic_card(
+        session_id="s1", topic="称呼", person="用户", summary="常用英文名。 " + "甲" * 8100,
+        entities=["Leon", "token: sample-secret"], source_ids=["D2:1"],
+    )
+    store.upsert_claim(
+        subject="用户", predicate="hobby", value="unpublished",
+        source_ids=["D3:1", "D4:1", "unknown"],
+    )
+    store.upsert_topic_card(
+        scope="elsewhere", session_id="s1", topic="In another scope", person="用户",
+        summary="Scope mismatch", source_ids=["D2:1"],
+    )
+
+    request = {"operation": "inspect", "node_limit": 1}
+    snapshot = worker.handle(request)
+    assert len(snapshot["nodes"]) == 1
+    claims = snapshot["claims"]
+    assert [(row["value"], row["status"]) for row in claims] == [
+        ("Leon", "active"), ("李勇", "superseded"),
+    ]
+    assert claims[0]["supersedes"] == original.claim_id
+    assert claims[1]["superseded_by"] == correction.claim_id
+    assert claims[0]["source_ids"] == ["correction", "D2:1"]
+    assert [row["resolved_source_ids"] for row in claims] == [["correction"], ["original"]]
+    assert len(snapshot["cards"]) == 1
+    assert snapshot["cards"][0]["card_id"] == card.card_id
+    assert snapshot["cards"][0]["resolved_source_ids"] == ["correction"]
+    assert len(snapshot["cards"][0]["summary"]) == 8000
+    assert snapshot["cards"][0]["entities"] == ["Leon", "[敏感信息已删除]"]
+    counts = snapshot["statistics"]
+    assert (counts["claim_count"], counts["active_claim_count"], counts["card_count"]) == (2, 1, 1)
+
+    worker.handle({"operation": "forget", "memory_ids": ["correction"]})
+    after = worker.handle(request)
+    assert [(row["value"], row["status"]) for row in after["claims"]] == [("李勇", "superseded")]
+    assert after["claims"][0]["superseded_by"] is None
+    assert after["cards"] == []
+    assert after["statistics"]["active_claim_count"] == after["statistics"]["card_count"] == 0
+
+
+def test_structured_inspect_totals_include_records_above_display_limit(tmp_path: Path) -> None:
+    system = OfflineSystem(tmp_path)
+    system.graph_db.add_node(_event("anchor", "s1", "D1:1", []))
+    worker = _worker(system, tmp_path)
+    store = worker.claim_store
+    assert store is not None
+    with store.batch():
+        for index in range(201):
+            store.upsert_claim(
+                subject="用户", predicate="hobby", value=str(index), source_ids=["anchor"],
+            )
+            store.upsert_topic_card(
+                session_id="s1", topic=str(index), person="用户", summary="Test topic",
+                source_ids=["anchor"],
+            )
+
+    snapshot = worker.handle({"operation": "inspect"})
+    assert len(snapshot["claims"]) == len(snapshot["cards"]) == 200
+    counts = snapshot["statistics"]
+    assert (counts["claim_count"], counts["active_claim_count"], counts["card_count"]) == (
+        201, 201, 201,
+    )
+
+
 def test_worker_roundtrip_and_scoped_forget(tmp_path: Path) -> None:
     system = OfflineSystem(tmp_path)
     peer = _event("peer", "s2", "D2:1", ["Neovim"])

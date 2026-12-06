@@ -584,6 +584,68 @@ body[data-view="memory"] .skeleton { background: linear-gradient(100deg, #061820
 .graph-surface.is-cosmic-list .graph-footer { border-top-color: rgba(72, 238, 255, .16); color: #7db4c1; }
 .memory-explorer.is-list-mode .graph-inspector.is-cosmic-glass { background: rgba(5, 20, 27, .92); border-color: rgba(72, 238, 255, .22); color: #dff5f8; }
 
+.explorer-heading .segmented .memory-structured-count {
+  display: inline-block; margin: 0 0 0 5px; padding: 0 5px; border-radius: 8px;
+  color: inherit; background: color-mix(in srgb, currentColor 14%, transparent); font-variant-numeric: tabular-nums;
+}
+.memory-explorer.is-structured-mode {
+  --memory-key: #166270; --memory-tint: #e8f5f5; --memory-border: #a8d2d6;
+}
+:root[data-theme="dark"] .memory-explorer.is-structured-mode {
+  --memory-key: #93dae3; --memory-tint: #19363d; --memory-border: #3b6971;
+}
+.is-structured-mode .graph-surface.is-cosmic-list,
+.memory-explorer.is-structured-mode .graph-inspector.memory-structured-inspector {
+  background: var(--surface); border-color: var(--line); color: var(--text);
+}
+.is-structured-mode .memory-list-top { border-color: var(--line); }
+.is-structured-mode .memory-list-top .explorer-heading { width: 100%; flex-wrap: wrap; }
+.is-structured-mode .memory-list-top .explorer-heading strong,
+.is-structured-mode .memory-structured-inspector h2,
+.is-structured-mode .memory-structured-inspector h3,
+.is-structured-mode .memory-structured-inspector .node-fields dd,
+.is-structured-mode .memory-structured-inspector .inspector-content { color: var(--text); }
+.is-structured-mode .memory-list-top .explorer-heading span,
+.is-structured-mode .memory-list-top .explorer-heading small,
+.is-structured-mode .memory-structured-inspector > p,
+.is-structured-mode .memory-structured-inspector .node-fields dt { color: var(--secondary); }
+.is-structured-mode .graph-surface.is-cosmic-list .segmented { background: var(--canvas); border-color: var(--line); }
+.is-structured-mode .graph-surface.is-cosmic-list .segmented button { color: var(--secondary); }
+.is-structured-mode .graph-surface.is-cosmic-list .segmented button[aria-pressed="true"] {
+  background: var(--memory-tint); color: var(--memory-key); box-shadow: none;
+}
+.memory-structured-list { display: grid; gap: 16px; padding: 16px; }
+.memory-structured-list > section + section { padding-top: 12px; border-top: 1px solid var(--line); }
+.memory-structured-list section > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.memory-structured-list h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.memory-structured-list small, .memory-structured-list p { color: var(--secondary); font-size: 11px; }
+.memory-structured-row {
+  display: grid; justify-items: start; gap: 3px; width: 100%; min-width: 0;
+  text-align: left; overflow-wrap: anywhere; margin: 0 0 6px; padding: 9px 11px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); font-size: 12px;
+}
+.memory-structured-row:hover { background: var(--hover); }
+.memory-structured-row[aria-pressed="true"] { background: var(--memory-tint); border-color: var(--memory-border); }
+.memory-structured-row.is-superseded strong, .memory-structured-row.is-retracted strong { color: var(--secondary); }
+.memory-structured-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.memory-structured-inspector h2,
+.memory-structured-inspector .node-fields dd,
+.memory-structured-sources button > span { overflow-wrap: anywhere; min-width: 0; }
+@media (min-width: 1151px) {
+  .memory-structured-inspector { position: sticky; top: 12px; max-height: min(760px, calc(100vh - 24px)); }
+}
+.memory-structured-row .badge, .is-structured-mode .memory-structured-inspector .badge {
+  background: var(--hover); color: var(--secondary); border: 1px solid var(--line);
+}
+.memory-structured-row .memory-claim-status.is-active,
+.is-structured-mode .memory-structured-inspector .memory-claim-status.is-active {
+  background: var(--memory-tint); color: var(--memory-key); border-color: var(--memory-border);
+}
+.is-structured-mode .memory-structured-inspector .text-button,
+.is-structured-mode .memory-structured-inspector .neighbor-relation { color: var(--memory-key); }
+.is-structured-mode .memory-structured-inspector .neighbor-list > button { border-top-color: var(--line); color: var(--text); }
+.is-structured-mode .memory-structured-inspector .neighbor-list > button:hover { background: var(--hover); }
+
 .activation-legend i.is-seed { background: #48eeff; }
 .activation-legend i.is-hop { background: #39d6d0; }
 .activation-legend i.is-topk { background: #3ef0b4; }

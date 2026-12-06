@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from boxagent.domain.memory.contracts import MemoryUnavailable
+from boxagent.domain.memory.policy import contains_secret, redact_memory_source
 from boxagent.infrastructure.memory.dialogue_support import (
     dialogue_turn,
     expand_dialogue,
@@ -32,6 +33,7 @@ from .core.claim_store import (
     TopicCardRecord,
     string_list,
     structured_retrieval_text,
+    timestamp,
 )
 from .core.entity_extraction import speaker_names_for_node
 from .core.graph_db import EventNode
@@ -186,6 +188,96 @@ def _resolve_scope(
 def _dia_id(node: GraphNode) -> str:
     value = node.attributes.get("dia_id")
     return value if isinstance(value, str) else ""
+
+
+def _published_events(
+    graph: Mapping[str, GraphNode], *, scope: str | None = None,
+) -> tuple[dict[str, EventNode], dict[str, str | None]]:
+    nodes: dict[str, EventNode] = {}
+    aliases: dict[str, str | None] = {}
+    for node in graph.values():
+        if not isinstance(node, EventNode) or not _published(node):
+            continue
+        if scope is not None and node_scope(node.attributes) != scope:
+            continue
+        nodes[node.node_id] = node
+        if dia_id := _dia_id(node):
+            aliases[dia_id] = None if dia_id in aliases else node.node_id
+    return nodes, aliases
+
+
+def _inspect_text(value: str, limit: int = 200) -> str:
+    return redact_memory_source(" ".join(value.split()))[:limit]
+
+
+def _inspect_time(value: str) -> datetime:
+    try:
+        parsed = timestamp(value)
+    except ValueError:
+        parsed = None
+    return parsed or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _inspect_structured_records(
+    store: ClaimCardStore | None, graph: Mapping[str, GraphNode],
+) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, int]]:
+    counts = {"claim_count": 0, "active_claim_count": 0, "card_count": 0}
+    if store is None or not store.has_entries():
+        return [], [], counts
+
+    nodes, aliases = _published_events(graph)
+
+    def resolve(record: StructuredRecord) -> list[str]:
+        ids = []
+        for source in record.source_ids:
+            node_id = source if source in graph else aliases.get(source)
+            node = nodes.get(node_id) if node_id is not None else None
+            if node is not None and node_scope(node.attributes) == record.scope:
+                if 0 < len(node.node_id) <= 200 and not contains_secret(node.node_id):
+                    ids.append(node.node_id)
+        return list(dict.fromkeys(ids))
+
+    claims = [(row, ids) for row in store.claims.values() if (ids := resolve(row))]
+    cards = [(row, ids) for row in store.cards.values() if (ids := resolve(row))]
+    counts.update(
+        claim_count=len(claims),
+        active_claim_count=sum(row.status == "active" for row, _ in claims),
+        card_count=len(cards),
+    )
+    claims.sort(key=lambda entry: entry[0].claim_id)
+    claims.sort(key=lambda entry: (
+        entry[0].status == "active", _inspect_time(entry[0].valid_from or entry[0].recorded_at),
+    ), reverse=True)
+    cards.sort(key=lambda entry: entry[0].card_id)
+    cards.sort(key=lambda entry: _inspect_time(entry[0].date or entry[0].recorded_at), reverse=True)
+
+    return [
+        {
+            "claim_id": _inspect_text(row.claim_id), "scope": _inspect_text(row.scope),
+            "subject": _inspect_text(row.subject), "predicate": _inspect_text(row.predicate),
+            "value": _inspect_text(row.value, 8000),
+            "qualifiers": [_inspect_text(value) for value in row.qualifiers[:100]],
+            "polarity": row.polarity, "status": row.status,
+            "valid_from": _inspect_text(row.valid_from), "valid_until": _inspect_text(row.valid_until),
+            "recorded_at": _inspect_text(row.recorded_at),
+            "supersedes": _inspect_text(row.supersedes) if row.supersedes else None,
+            "superseded_by": _inspect_text(row.superseded_by) if row.superseded_by else None,
+            "source_ids": [_inspect_text(value) for value in row.source_ids[:200]],
+            "resolved_source_ids": ids[:200],
+        }
+        for row, ids in claims[:200]
+    ], [
+        {
+            "card_id": _inspect_text(row.card_id), "scope": _inspect_text(row.scope),
+            "session_id": _inspect_text(row.session_id), "date": _inspect_text(row.date),
+            "topic": _inspect_text(row.topic), "person": _inspect_text(row.person),
+            "summary": _inspect_text(row.summary, 8000),
+            "entities": [_inspect_text(value) for value in row.entities[:100]],
+            "source_ids": [_inspect_text(value) for value in row.source_ids[:200]],
+            "resolved_source_ids": ids[:200],
+        }
+        for row, ids in cards[:200]
+    ], counts
 
 
 def _evidence_id(node: GraphNode) -> str:
@@ -460,19 +552,7 @@ class Worker:
         max_drilldown_nodes: int = 8, hybrid: bool = False,
     ) -> _StructuredRecords:
         graph = self.system.graph_db.nodes
-        nodes: dict[str, EventNode] = {}
-        aliases: dict[str, str | None] = {}
-        for node in graph.values():
-            if not isinstance(node, EventNode) or not _published(node):
-                continue
-            if node_scope(node.attributes) != scope:
-                continue
-            nodes[node.node_id] = node
-            if dia_id := _dia_id(node):
-                if dia_id in aliases:
-                    aliases[dia_id] = None
-                else:
-                    aliases[dia_id] = node.node_id
+        nodes, aliases = _published_events(graph, scope=scope)
 
         if hybrid:
             signature = (
@@ -1032,16 +1112,20 @@ class Worker:
                 result_links = [link for link in sanitized_links
                                 if link["source"] in chosen and link["target"] in chosen]
 
+            claims, cards, structured_counts = _inspect_structured_records(self.claim_store, graph.nodes)
             return {
                 "nodes": [sanitized_nodes[node_id] for node_id in chosen_ids],
                 "edges": result_links[:edge_limit],
                 "selected_id": selected_id if selected_id in sanitized_nodes else None,
+                "claims": claims,
+                "cards": cards,
                 "statistics": {
                     "node_count": len(sanitized_nodes),
                     "edge_count": len(sanitized_links),
                     "matched_count": matched_count,
                     "node_types": node_types,
                     "link_types": link_types,
+                    **structured_counts,
                 },
                 "truncated": matched_count > len(chosen_ids) or len(result_links) > edge_limit,
             }

@@ -10,6 +10,8 @@ import type {
   PanelBridge,
 } from './types';
 import { deletedMemoryIds, MemorySourcePreview } from './MemorySourcePreview';
+import { MemoryStructuredInspector, MemoryStructuredList } from './MemoryStructured';
+import { withoutDeletedMemory, type StructuredSelection } from './memory-structured';
 import { ActivationCanvas, type ActivationCanvasHandle } from './memory-activation/ActivationCanvas';
 import { MemoryGraphCanvas, type MemoryGraphCanvasHandle } from './memory-activation/MemoryGraphCanvas';
 import { isRescuedSupportNode, nodeStageSummary, parseActivationPayload } from './memory-activation/model';
@@ -42,7 +44,13 @@ export function mergeGraph(base: MemoryGraph, patch: MemoryGraph): MemoryGraph {
     edges = new Map(base.edges.map((edge) => [edge.id, edge]));
   patch.nodes.forEach((node) => nodes.set(node.id, node));
   patch.edges.forEach((edge) => edges.set(edge.id, edge));
-  return { ...base, nodes: [...nodes.values()], edges: [...edges.values()] };
+  return {
+    ...base,
+    nodes: [...nodes.values()], edges: [...edges.values()],
+    profile: patch.profile ?? base.profile,
+    claims: patch.claims ?? base.claims,
+    cards: patch.cards ?? base.cards,
+  };
 }
 
 type ExplorerBridge = Bridge & { onEvent?: PanelBridge['onEvent'] };
@@ -61,7 +69,9 @@ export function MemoryExplorer({
   locale();
   const [graph, setGraph] = useState(initial),
     [selected, setSelected] = useState<string | null>(null),
-    [mode, setMode] = useState<'graph' | 'list' | 'activation'>('graph');
+    [mode, setMode] = useState<'graph' | 'list' | 'activation' | 'structured'>('graph');
+  const [structuredSelected, setStructuredSelected] = useState<StructuredSelection | null>(null);
+  const [sourceJump, setSourceJump] = useState<string | null>(null);
   const [enabled, setEnabled] = useState(new Set<string>()),
     [types, setTypes] = useState(new Set<string>()),
     [scope, setScope] = useState<'all' | 'neighbors'>('all');
@@ -98,6 +108,7 @@ export function MemoryExplorer({
   useEffect(() => {
     setGraph(initial);
     setSelected(null);
+    setSourceJump(null);
     setEnabled(new Set(initial.edges.map((edge) => edge.type)));
     setTypes(new Set(initial.nodes.map((row) => row.type)));
     setExpanding(false);
@@ -146,17 +157,23 @@ export function MemoryExplorer({
         : null;
     const needle = query.trim().toLowerCase();
     const nodes = graph.nodes.filter(
-      (row) =>
+      (row) => (mode === 'graph' && row.id === sourceJump) || (
         types.has(row.type) &&
         (!allowed || allowed.has(row.id)) &&
-        (!needle || `${row.content} ${row.type} ${row.id}`.toLowerCase().includes(needle)),
+        (!needle || `${row.content} ${row.type} ${row.id}`.toLowerCase().includes(needle))),
     );
     const ids = new Set(nodes.map((row) => row.id));
     return {
       nodes,
       edges: graph.edges.filter((edge) => enabled.has(edge.type) && ids.has(edge.source) && ids.has(edge.target)),
     };
-  }, [graph, enabled, types, query, scope, selected]);
+  }, [graph, enabled, types, query, scope, selected, mode, sourceJump]);
+
+  useEffect(() => {
+    if (mode === 'graph' && sourceJump && visible.nodes.some(({ id }) => id === sourceJump)) {
+      graphCanvasRef.current?.focusNode(sourceJump);
+    }
+  }, [mode, sourceJump, visible.nodes]);
 
   useEffect(() => {
     alive.current = true;
@@ -205,10 +222,8 @@ export function MemoryExplorer({
     return out;
   }, []);
 
-  async function expand() {
-    if (!node) return;
-    const mine = ++request.current,
-      id = node.id;
+  async function loadNeighbors(id: string, onLoaded?: () => void) {
+    const mine = ++request.current;
     setExpanding(true);
     setError('');
     try {
@@ -218,9 +233,14 @@ export function MemoryExplorer({
         edge_limit: 500,
       })) as MemoryGraph;
       if (alive.current && mine === request.current) {
+        if (onLoaded && !patch.nodes.some((row) => row.id === id)) {
+          setError(t('该来源节点已无法载入。'));
+          return;
+        }
         setGraph((current) => mergeGraph(current, patch));
         setEnabled((current) => new Set([...current, ...patch.edges.map((edge) => edge.type)]));
         setTypes((current) => new Set([...current, ...patch.nodes.map((row) => row.type)]));
+        onLoaded?.();
       }
     } catch (reason) {
       if (alive.current && mine === request.current) setError(reason instanceof Error ? reason.message : String(reason));
@@ -236,9 +256,53 @@ export function MemoryExplorer({
   }
 
   function selectGraphNode(id: string | null) {
+    setSourceJump(null);
     setSelected(id);
     setError('');
     if (id) setInspectorOpen(true);
+  }
+
+  function jumpToSource(id: string) {
+    const focus = () => {
+      selectGraphNode(id);
+      setScope('all');
+      setAutoOrbit(false);
+      setSourceJump(id);
+      setMode('graph');
+    };
+    if (graph.nodes.some((row) => row.id === id)) focus();
+    else void loadNeighbors(id, focus);
+  }
+
+  async function deleteNode(id: string) {
+    setExpanding(true);
+    setError('');
+    ++request.current;
+    try {
+      const result = await bridge.request('delete_memory_node', { memory_id: id });
+      if (!alive.current) return;
+      const ids = deletedMemoryIds(result, id);
+      setGraph((current) => withoutDeletedMemory(current, ids));
+      selectGraphNode(null);
+      setScope('all');
+      const mine = ++request.current;
+      try {
+        const snapshot = await bridge.request<MemoryGraph>('memory_snapshot', { node_limit: 100, edge_limit: 500 });
+        if (alive.current && mine === request.current) {
+          setGraph((current) => ({
+            ...mergeGraph(current, snapshot),
+            statistics: snapshot.statistics,
+          }));
+        }
+      } finally {
+        if (alive.current && mine === request.current) setExpanding(false);
+      }
+    } catch (reason) {
+      if (alive.current) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        setExpanding(false);
+      }
+    }
   }
 
   function replayActivation() {
@@ -276,6 +340,7 @@ export function MemoryExplorer({
 
   const rescuedCount = activation ? activation.nodes.filter(isRescuedSupportNode).length : 0;
   const isSpatial = mode === 'graph' || mode === 'activation';
+  const structuredCount = (graph.profile?.fields.length ?? 0) + (graph.claims?.length ?? 0) + (graph.cards?.length ?? 0);
 
   const modeSwitcher = (
     <div className="explorer-heading">
@@ -302,6 +367,10 @@ export function MemoryExplorer({
         >
           {t('检索激活')}
           {unreadActivation && mode !== 'activation' && <i className="activation-unread-dot" aria-label={t('有新检索')} />}
+        </button>
+        <button aria-pressed={mode === 'structured'} onClick={() => setMode('structured')}>
+          {t('画像与事实')}
+          {structuredCount > 0 && <span className="memory-structured-count">{structuredCount}</span>}
         </button>
       </div>
     </div>
@@ -508,7 +577,7 @@ export function MemoryExplorer({
           <button
             className="text-button"
             onClick={() => {
-              setSelected(null);
+              selectGraphNode(null);
               setScope('all');
             }}
           >
@@ -538,7 +607,7 @@ export function MemoryExplorer({
             <MemorySourcePreview key={node.id} memoryId={node.id} bridge={bridge} />
           )}
           <div className="node-actions">
-            <button className="button" onClick={() => void expand()} disabled={expanding}>
+            <button className="button" onClick={() => void loadNeighbors(node.id)} disabled={expanding}>
               {expanding ? t('正在载入…') : t('展开邻居')}
             </button>
             <button
@@ -567,8 +636,7 @@ export function MemoryExplorer({
                   <button
                     key={edge.id}
                     onClick={() => {
-                      setSelected(id);
-                      setError('');
+                      selectGraphNode(id);
                       graphCanvasRef.current?.focusNode(id);
                     }}
                   >
@@ -604,27 +672,7 @@ export function MemoryExplorer({
                 )
               )
                 return;
-              setExpanding(true);
-              void bridge
-                .request('delete_memory_node', { memory_id: node.id })
-                .then((result) => {
-                  if (!alive.current) return;
-                  const ids = deletedMemoryIds(result, node.id);
-                  setGraph((current) => ({
-                    ...current,
-                    nodes: current.nodes.filter((row) => !ids.has(row.id)),
-                    edges: current.edges.filter((edge) => !ids.has(edge.source) && !ids.has(edge.target)),
-                    statistics: undefined,
-                  }));
-                  setSelected(null);
-                  setScope('all');
-                })
-                .catch((reason) => {
-                  if (alive.current) setError(reason.message);
-                })
-                .finally(() => {
-                  if (alive.current) setExpanding(false);
-                });
+              void deleteNode(node.id);
             }}
           >
             {t('删除此记忆')}
@@ -650,7 +698,7 @@ export function MemoryExplorer({
   );
 
   return (
-    <div className={`memory-explorer ${isSpatial ? 'is-immersive' : 'is-list-mode'}`}>
+    <div className={`memory-explorer ${isSpatial ? 'is-immersive' : 'is-list-mode'} ${mode === 'structured' ? 'is-structured-mode' : ''}`}>
       <div className={`explorer-grid ${isSpatial ? 'is-immersive' : ''}`}>
         <section className={`graph-surface ${isSpatial ? 'is-cosmic-stage' : 'is-cosmic-list'} ${mode === 'activation' ? 'activation-surface' : ''}`}>
           <div className={`${isSpatial ? 'memory-hud-top' : 'memory-list-top'} ${isSpatial && inspectorOpen ? 'with-inspector' : ''}`}>
@@ -756,6 +804,14 @@ export function MemoryExplorer({
             </>
           )}
 
+          {mode === 'structured' && (
+            <MemoryStructuredList graph={graph} query={query} selected={structuredSelected}
+              onSelect={(selection) => {
+                setError('');
+                setStructuredSelected(selection);
+              }} />
+          )}
+
           {mode === 'activation' && (
             activation ? (
               activation.nodes.length > 0 ? (
@@ -788,7 +844,7 @@ export function MemoryExplorer({
             )
           )}
 
-          {mode !== 'activation' && !visible.nodes.length && (
+          {(mode === 'graph' || mode === 'list') && !visible.nodes.length && (
             <div className="graph-no-results">
               {graph.nodes.length ? t('没有匹配的节点，试试调整筛选。') : t('记忆库还没有节点。')}
             </div>
@@ -836,7 +892,7 @@ export function MemoryExplorer({
               </div>
             )}
 
-            <div className="graph-footer">
+            {mode !== 'structured' && <div className="graph-footer">
               {mode === 'activation' ? (
                 <>
                   <span>
@@ -860,11 +916,14 @@ export function MemoryExplorer({
                   <span>{t('拖拽旋转 · 滚轮缩放 · 双击聚焦 · 点击节点查看原话')}</span>
                 </>
               )}
-            </div>
+            </div>}
           </div>
         </section>
 
-        {(inspectorOpen || !isSpatial) && (mode === 'activation' ? activationInspector : graphInspector)}
+        {mode === 'structured' ? (
+          <MemoryStructuredInspector graph={graph} selected={structuredSelected} loading={expanding}
+            error={error} onClear={() => setStructuredSelected(null)} onSource={jumpToSource} show={show} />
+        ) : (inspectorOpen || !isSpatial) && (mode === 'activation' ? activationInspector : graphInspector)}
       </div>
     </div>
   );
