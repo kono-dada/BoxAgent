@@ -3040,3 +3040,9 @@ Ruff 零诊断，strict mypy 检查 241 个文件零诊断。Pyright 默认 0 �
 ### 2026-12-06 · 常驻语音唤醒口令改为 coco
 
 将本机监听口令独立为 `coco`。角色名称仍用于显示和角色设定，常驻监听继续由已有开关控制。菜单和 Onboarding 权限说明显示实际口令。面板测试 160 项通过，TypeScript 检查及生产构建通过。通过 Swift 匹配逻辑验证大小写、完整词匹配及旧口令排除。真人麦克风识别待实测。[监听入口](../web/panel/desktop/wake-word.cjs) · [面板回归](../web/panel/tests/wake-word.test.cjs)
+
+### 2026-12-06 · 百炼正式版迁移与 Onboarding 决策校验
+
+百炼预览版将于 2026-12-14 停服。产品默认切到按输入 Token 计费的 `decision-model`，保留源码与冻结评测显式指定模型的能力。安装版迁移已保存的预览版配置，并将待验证状态保存到 Onboarding，重启后继续显示迁移提示。模型服务页展示计费说明。Qwen 与记忆决策使用 Engine 的有效工作空间和地域配置，决策校验每次只发送一条合成问题，对权限和计费、模型不可用、限流和连接故障分别提示。关系判定沿用每批 16 问的上限，会话整合与 Embedding 另行验收。[阿里云下线公告](https://www.aliyun.com/notice/118907) · [模型服务校验](../web/panel/startup/providers.cjs) · [迁移与校验回归](../web/panel/tests/startup.test.cjs)
+
+Ruff、strict mypy 通过。Pyright 默认零错误及 1 条既有 PyAudio 警告，指定项目解释器后零诊断。pytest 828 通过、33 跳过、164 个子测试通过。Jev SDK 补测 32 通过、14 个子测试通过。面板 174 通过，类型检查、构建及真实 Electron 双语 Onboarding 冒烟通过。供应商探测使用模拟响应，正式版真实 Workspace 权限和计费待实机验证。

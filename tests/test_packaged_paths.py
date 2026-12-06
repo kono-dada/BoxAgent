@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from boxagent.bootstrap.settings import load_settings
 
 
@@ -22,7 +24,9 @@ def test_packaged_mode_does_not_read_source_env_file(monkeypatch) -> None:
     assert settings.read_optional_secret('NONEXISTENT_TEST_SECRET') == ''
 
 
-def test_startup_memory_probe_uses_the_selected_dashscope_decision_service(monkeypatch) -> None:
+def test_startup_memory_probe_uses_the_selected_dashscope_decision_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import os
 
     from boxagent.bootstrap import startup
@@ -32,9 +36,12 @@ def test_startup_memory_probe_uses_the_selected_dashscope_decision_service(monke
     monkeypatch.setenv('DASHSCOPE_API_KEY', 'test-local-key')
     monkeypatch.setenv('BOXAGENT_DASHSCOPE_WORKSPACE_ID', 'test-workspace')
     monkeypatch.setenv('BOXAGENT_DASHSCOPE_REGION', 'cn-beijing')
-    for name in ('TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL', 'TYPESAFE_DEFAULT_MODEL'):
+    for name in (
+        'BOXAGENT_DECISION_MODEL', 'TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL',
+        'TYPESAFE_DEFAULT_MODEL',
+    ):
         monkeypatch.delenv(name, raising=False)
-    observed = {}
+    observed: dict[str, str | None] = {}
     monkeypatch.setattr(
         startup,
         "run_probe",
@@ -48,4 +55,4 @@ def test_startup_memory_probe_uses_the_selected_dashscope_decision_service(monke
     startup.main()
     assert observed['TYPESAFE_API_KEY'] == 'test-local-key'
     assert observed['TYPESAFE_BASE_URL'] == 'https://test-workspace.cn-beijing.maas.aliyuncs.com/compatible-mode'
-    assert observed['TYPESAFE_DEFAULT_MODEL'] == 'decision-model-preview'
+    assert observed['TYPESAFE_DEFAULT_MODEL'] == 'decision-model'

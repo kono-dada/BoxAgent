@@ -45,12 +45,12 @@ class ArchitectureTests(unittest.TestCase):
     def test_decision_model_prefers_aliyun_when_workspace_is_configured(self):
         from boxagent.bootstrap.settings import resolve_decision_model
 
-        with patch.dict("os.environ", {"BOXAGENT_DECISION_MODEL": "",
+        with patch.dict("os.environ", {"BOXAGENT_PACKAGED": "1", "BOXAGENT_DECISION_MODEL": "",
                                        "TYPESAFE_BASE_URL": "", "TYPESAFE_DEFAULT_MODEL": ""}):
             provider, key, url, model = resolve_decision_model(
                 provider="auto", dashscope_key="sk-ali", workspace_id="ws1",
                 region="cn-beijing", typesafe_key="ts")
-            self.assertEqual((provider, key, model), ("aliyun", "sk-ali", "decision-model-preview"))
+            self.assertEqual((provider, key, model), ("aliyun", "sk-ali", "decision-model"))
             self.assertEqual(url, "https://ws1.cn-beijing.maas.aliyuncs.com/compatible-mode")
             provider, key, url, _ = resolve_decision_model(
                 provider="auto", dashscope_key="sk-ali", workspace_id="",
@@ -62,6 +62,17 @@ class ArchitectureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_decision_model(provider="other", dashscope_key="", workspace_id="",
                                        region="", typesafe_key="")
+
+    def test_explicit_preview_remains_selectable_for_frozen_runs(self) -> None:
+        from boxagent.bootstrap.settings import resolve_decision_model
+
+        with patch.dict("os.environ", {"BOXAGENT_DECISION_MODEL": "decision-model-preview"}):
+            selected = resolve_decision_model(
+                provider="aliyun", dashscope_key="fixture", workspace_id="workspace",
+                region="ap-southeast-1", typesafe_key="",
+            )
+        self.assertEqual(selected[2], "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode")
+        self.assertEqual(selected[3], "decision-model-preview")
 
     def test_volcengine_uses_its_own_key_and_model(self) -> None:
         from boxagent.bootstrap.settings import resolve_decision_model

@@ -65,7 +65,7 @@ test('unpublished, mutable, and wrong-build archives cannot bypass the download 
 });
 test('an enabled connector blocks completion until real read and listen checks pass', () => {
   const snapshot = { credentials: { dashscope: true, deepseek: true, workspace: 'test', provider: 'deepseek', wechatEnabled: true },
-    capabilities: Object.fromEntries(['core', 'memory', 'vision', 'engine', 'qwen', 'task'].map(name => [name, ready()])) };
+    capabilities: Object.fromEntries(['core', 'memory', 'vision', 'engine', 'qwen', 'decision', 'task'].map(name => [name, ready()])) };
   assert.equal(canComplete(snapshot), false);
   assert.equal(canComplete({ ...snapshot, wechat: { reading: ready(), listening: missing() } }), false);
   assert.equal(canComplete({ ...snapshot, wechat: { reading: ready(), listening: ready() } }), true);

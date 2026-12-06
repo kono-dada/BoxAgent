@@ -29,7 +29,10 @@ async function readState(file) {
   if (state.permissionReviewIdentity !== undefined &&
       (typeof state.permissionReviewIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(state.permissionReviewIdentity)))
     throw Error('configuration_unreadable');
+  if (state.decisionVerificationPending !== undefined && typeof state.decisionVerificationPending !== 'boolean')
+    throw Error('configuration_unreadable');
   return { version: 1, completed: state.completed, step: state.step, completedAt: state.completedAt,
+    ...(state.decisionVerificationPending ? { decisionVerificationPending: true } : {}),
     ...(state.permissionReviewIdentity ? { permissionReviewIdentity: state.permissionReviewIdentity } : {}) };
 }
 module.exports = { STEPS, defaults, readJson, readState, atomicWrite };

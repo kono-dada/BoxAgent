@@ -1,3 +1,4 @@
+const { DEFAULT_DECISION_MODEL, PREVIEW_DECISION_MODEL } = require('./providers.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { run } = require('./process.cjs');
@@ -38,7 +39,10 @@ class PackagedRuntime {
     for (const name of ['DASHSCOPE_API_KEY', 'DEEPSEEK_API_KEY', 'TYPESAFE_API_KEY', 'OPENAI_API_KEY',
       'PYTHONHOME', 'PYTHONPATH', 'PYTHONDONTWRITEBYTECODE']) delete inherited[name];
     for (const name of Object.keys(inherited)) if (name.startsWith('BOXAGENT_WECHAT_')) delete inherited[name];
-    return { ...inherited, ...config, BOXAGENT_PACKAGED: '1', BOXAGENT_DATA_DIR: p.data,
+    const effective = { ...inherited, ...config };
+    if (effective.BOXAGENT_DECISION_MODEL === PREVIEW_DECISION_MODEL)
+      effective.BOXAGENT_DECISION_MODEL = DEFAULT_DECISION_MODEL;
+    return { ...effective, BOXAGENT_PACKAGED: '1', BOXAGENT_DATA_DIR: p.data,
       BOXAGENT_RESOURCE_ROOT: p.root, BOXAGENT_ENGINE_WATCH: '0', BOXAGENT_JEV_MEM_BACKEND: 'jev',
       PYTHONPATH: p.pythonSource,
       BOXAGENT_WECHAT_ENABLED: config.BOXAGENT_WECHAT_ENABLED === '1' ? '1' : '0',

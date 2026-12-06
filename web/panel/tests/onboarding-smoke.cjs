@@ -45,6 +45,7 @@ app.whenReady().then(async () => {
     ensureEngine: async () => { if (!healthy) throw Error('fixture engine failed'); }, stopEngine: async () => {},
     enterDesktop: async () => { shown++; }, broadcast: state => setup?.send(state),
     validate: async config => ({ qwen: config.DASHSCOPE_API_KEY === 'test-key' ? ready() : { state: 'invalid', code: 'qwen_auth_failed' },
+      decision: config.DASHSCOPE_API_KEY === 'test-key' ? ready() : { state: 'invalid', code: 'decision_auth_or_entitlement_failed' },
       task: config.DEEPSEEK_API_KEY === 'test-ds-key' ? ready() : { state: 'invalid', code: 'deepseek_auth_failed' } }),
   });
   setup = createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: path.resolve(__dirname, '..'), registerWindow: () => {}, coordinator, shell: { showItemInFolder: () => {} } });
@@ -93,6 +94,7 @@ app.whenReady().then(async () => {
   await evaluate(`document.querySelector('footer .setup-primary').click()`);
   await waitFor(`document.querySelector('h1')?.textContent === '模型服务'`);
   assert.equal(await evaluate(`document.querySelector('.setup-provider-submit').disabled`), true);
+  assert.match(await evaluate(`document.querySelector('.setup-billing')?.textContent`), /decision-model.*输入 Token.*计费/);
   await checkLayout();
   await capture('providers-empty');
   assert.equal(await evaluate(`(() => {

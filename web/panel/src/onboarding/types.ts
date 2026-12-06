@@ -8,6 +8,7 @@ export interface StartupSnapshot {
   capabilities: Record<string, Capability>;
   permissions: { microphone: string; speech: string; screen: string; accessibility: boolean };
   permissionRepair?: boolean;
+  decisionPreviewMigrated?: boolean;
   busy: boolean; error: string; canComplete: boolean; packaged: boolean;
   progress: { component: string; phase?: string; file?: string; bytes?: number; total?: number | null } | null;
 }

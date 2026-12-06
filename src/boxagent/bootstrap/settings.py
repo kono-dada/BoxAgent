@@ -176,7 +176,7 @@ def resolve_decision_model(
         base_url = (f"https://{workspace_id}.{region}.maas.aliyuncs.com/compatible-mode"
                     if workspace_id else "")
         return (provider, dashscope_key, base_url,
-                read_optional_setting("BOXAGENT_DECISION_MODEL") or "decision-model-preview")
+                read_optional_setting("BOXAGENT_DECISION_MODEL") or "decision-model")
     return (provider, typesafe_key,
             read_optional_setting("TYPESAFE_BASE_URL") or "https://api.typesafe.ai",
             read_optional_setting("TYPESAFE_DEFAULT_MODEL") or "jev-latest")

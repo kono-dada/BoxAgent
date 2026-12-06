@@ -167,6 +167,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .setup-shell[data-step='providers'] .setup-intro { margin-bottom: 18px; }
 .setup-shell[data-step='providers'] form { gap: 12px; }
+.setup-shell[data-step='providers'] .setup-billing { margin: -6px 0 0; }
 .setup-shell[data-step='providers'] .setup-provider-links { margin-top: 10px; }
 .setup-shell[data-step='providers'] .setup-security { margin-top: 8px; }
 .setup-primary {

@@ -9,10 +9,16 @@ const steps: { id: Step; label: string }[] = [
   { id: 'components', label: '本地组件' }, { id: 'permissions', label: '权限与体验' },
   { id: 'wechat', label: '接入微信' }, { id: 'ready', label: '开始使用' },
 ];
-const names: Record<string, string> = { core: '基础运行环境', memory: '长期记忆', vision: '本地视觉', engine: '后台服务', qwen: '千问对话', task: 'DeepSeek 桌面任务', desktop: '桌面执行组件', app_server: 'Codex App Server', computer_use: 'Computer Use', embedding: '记忆模型', 'vision-model': '视觉模型', wechat: '微信接入', wechat_reading: '消息读取', wechat_listening: '消息监听', wechat_sending: '后台发送预检' };
+const names: Record<string, string> = { core: '基础运行环境', memory: '长期记忆', vision: '本地视觉', engine: '后台服务', qwen: '千问对话', decision: '长期记忆决策', task: 'DeepSeek 桌面任务', desktop: '桌面执行组件', app_server: 'Codex App Server', computer_use: 'Computer Use', embedding: '记忆模型', 'vision-model': '视觉模型', wechat: '微信接入', wechat_reading: '消息读取', wechat_listening: '消息监听', wechat_sending: '后台发送预检' };
 const errors: Record<string, string> = {
   qwen_configuration_missing: '请填写 DashScope Key 和该 Key 对应的业务空间 ID。',
   qwen_auth_failed: '千问鉴权失败，请检查 Key、Workspace ID 和服务开通状态。',
+  decision_configuration_missing: '请完成长期记忆所用的模型服务配置。',
+  decision_auth_or_entitlement_failed: '长期记忆决策鉴权失败，请确认 Key、业务空间模型权限及计费状态。',
+  decision_model_unavailable: '当前区域的长期记忆决策模型不可用，请检查模型和区域配置。',
+  decision_network_failed: '暂时无法连接长期记忆决策服务，请稍后重试。',
+  decision_response_invalid: '长期记忆决策服务返回异常，请稍后重试。',
+  invalid_region: '百炼区域格式有误，请检查区域配置。',
   deepseek_auth_failed: 'DeepSeek 鉴权失败，请检查 Key。',
   provider_network_failed: '暂时无法连接模型服务，配置已保留，请稍后重试。',
   qwen_service_failed: '千问服务暂不可用，请检查服务开通状态后重试。',
@@ -117,16 +123,19 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
     if (saved && !saved.error) { setDashscope(''); setDeepseek(''); await action('validate'); }
   }
   const providerDirty = Boolean(dashscope.trim() || deepseek.trim() || workspace !== state?.credentials.workspace);
+  const providerChecks = ['qwen', 'decision', 'task'];
   const localComponents = ['core', 'memory', 'vision', 'engine'];
   const providerComplete = Boolean(workspace.trim() && (dashscope.trim() || state?.credentials.dashscope) && (deepseek.trim() || state?.credentials.deepseek));
-  const nextAllowed = step === 'providers' ? ['qwen', 'task'].every(name => state?.capabilities[name]?.state === 'ready') && !providerDirty :
+  const nextAllowed = step === 'providers' ? providerChecks.every(name => state?.capabilities[name]?.state === 'ready') && !providerDirty :
     step === 'components' ? ['core', 'memory', 'vision', 'engine'].every(key => state?.capabilities[key]?.state === 'ready') :
     step === 'wechat' ? !state?.credentials.wechatEnabled || ['reading', 'listening'].every(key => state?.wechat?.[key as 'reading' | 'listening'].state === 'ready') : true;
   // A resumed setup has saved keys but no provider check in this process yet.
   // The complete action validates them before it persists completion.
-  const canCheckCompletion = Boolean(state?.credentials.dashscope && state.credentials.deepseek && state.credentials.workspace &&
-    ['core', 'memory', 'vision', 'engine'].every(name => state.capabilities[name]?.state === 'ready') &&
-    ['qwen', 'task'].every(name => !state.capabilities[name] || state.capabilities[name].code === 'validation_required'));
+  const providerNeedsRepair = providerChecks.some(name =>
+    ['missing', 'invalid'].includes(state?.capabilities[name]?.state ?? ''));
+  const canCheckCompletion = Boolean(state && !state.canComplete && !providerNeedsRepair &&
+    state.credentials.dashscope && state.credentials.deepseek && state.credentials.workspace &&
+    localComponents.every(name => state.capabilities[name]?.state === 'ready'));
   const descriptions: Record<Step, string> = {
     welcome: '一个能聊天、记得你，也能帮忙的桌面伙伴。',
     providers: '使用你自己的模型服务，让对话和记忆开始运转。',
@@ -153,21 +162,23 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
         {step === 'welcome' && <div className="setup-avatar"><img src="brand/boxagent-icon.png" alt="" /></div>}
         {step === 'ready' && <div className={`setup-ready-mark${state?.canComplete ? ' is-complete' : ''}`}>{state?.canComplete ? <Check size={16} strokeWidth={1.8} aria-hidden="true" /> : <AudioLines size={16} aria-hidden="true" />}</div>}
         <h1 tabIndex={-1}>{t(step === 'ready' ? state?.canComplete ? '准备好了' : '还需准备' : steps[index]?.label || '认识 BoxAgent')}</h1>
-        {step !== 'ready' && <p>{t(descriptions[step])}</p>}
+        {step !== 'ready' && step !== 'providers' && <p>{t(descriptions[step])}</p>}
       </div>
       {step === 'providers' && <>
+        {state?.decisionPreviewMigrated && <p className="setup-note" role="status">{t('预览版将于 2026 年 12 月 14 日停服。已切换到正式版，请验证模型服务。')}</p>}
         <form id="setup-provider-form" onSubmit={event => { event.preventDefault(); if (!busy && providerComplete) void save(); }}>
           <label>DashScope API Key <span>{t('必填')}</span><input type="password" autoComplete="off" spellCheck={false} value={dashscope} onChange={event => setDashscope(event.target.value)} placeholder={state?.credentials.dashscope ? t('已保存；留空保留') : 'sk-…'} disabled={busy} /></label>
           {state?.credentials.dashscope && <button type="button" className="setup-link setup-delete" disabled={busy} onClick={() => void action('save', { DASHSCOPE_API_KEY: '' })}>{t('删除已保存的 DashScope Key')}</button>}
           <label>{t('百炼业务空间 ID')} <span>{t('必填')}</span><input value={workspace} placeholder={t('输入 Key 对应的业务空间 ID')} autoComplete="off" spellCheck={false} disabled={busy} onChange={event => setWorkspace(event.target.value)} /></label>
+          <p className="setup-note setup-billing">{t('语音和长期记忆默认共用百炼配置。decision-model 按输入 Token 计费。')}</p>
           <label>DeepSeek API Key <span>{t('必填')}</span><input type="password" autoComplete="off" spellCheck={false} value={deepseek} onChange={event => setDeepseek(event.target.value)} placeholder={state?.credentials.deepseek ? t('已保存；留空保留') : 'sk-…'} disabled={busy} /></label>
           {state?.credentials.deepseek && <button type="button" className="setup-link setup-delete" disabled={busy} onClick={() => void action('save', { DEEPSEEK_API_KEY: '' })}>{t('删除已保存的 DeepSeek Key')}</button>}
         </form>
         <div className="setup-actions setup-provider-links"><button className="setup-link" disabled={busy} onClick={() => void action('provider-help', { kind: 'dashscope' })}>{t('打开百炼控制台')}<ExternalLink size={12} aria-hidden="true" /></button>
           <button className="setup-link" disabled={busy} onClick={() => void action('provider-help', { kind: 'deepseek' })}>{t('获取 DeepSeek Key')}<ExternalLink size={12} aria-hidden="true" /></button></div>
-        <details className="setup-details"><summary>{t('如何获取 Key 与业务空间 ID？')}<ChevronDown size={12} aria-hidden="true" /></summary><p>{t('在阿里云百炼创建 API Key，复制该 Key 对应业务空间的 ID。请确认所需模型服务已开通。')}</p><p>{t('填写你自己的 Key，BoxAgent 不提供共享密钥。默认记忆服务复用千问配置。')}</p><p>{t('你需要自己的模型服务 Key。对话与记忆决策会调用云服务；本地视觉模型在电脑上运行。')}</p></details>
+        <details className="setup-details"><summary>{t('如何获取 Key 与业务空间 ID？')}<ChevronDown size={12} aria-hidden="true" /></summary><p>{t('在阿里云百炼创建 API Key，复制该 Key 对应业务空间的 ID。请确认所需模型服务已开通。')}</p><p>{t('填写你自己的 Key，BoxAgent 不提供共享密钥。默认记忆服务复用千问配置。')}</p><p>{t('你需要自己的模型服务 Key。对话与记忆决策会调用云服务；本地视觉模型在电脑上运行。')}</p><p>{t('预览版将于 2026 年 12 月 14 日停服。开始使用后，可在控制台的记忆页管理记忆。')}</p></details>
         <p className="setup-security"><ShieldCheck size={15} aria-hidden="true" /><span>{t('Key 加密保存在本机，由系统钥匙串保护。')}</span></p>
-        {state?.credentials.dashscope && !providerDirty && <Status state={state} names={['qwen', 'task']} />}
+        {state?.credentials.dashscope && !providerDirty && <Status state={state} names={providerChecks} />}
       </>}
       {step === 'components' && <>
         {state?.progress && <SetupProgress state={state} cancel={() => void action('cancel')} />}
@@ -241,10 +252,11 @@ export function OnboardingPage({ bridge }: { bridge: SetupBridge }) {
       </>}
       {step === 'ready' && <>
         <details className="setup-details setup-component-details"><summary>{t('查看能力状态')}<ChevronDown size={12} aria-hidden="true" /></summary>
-          <Status state={state} names={['qwen', 'task', 'core', 'engine', 'memory', 'vision']} />
+          <Status state={state} names={[...providerChecks, ...localComponents]} />
           <h3 className="setup-optional-title">{t('桌面执行组件')}</h3><Status state={state} names={['desktop']} />
           <button className="setup-link setup-centered-action" disabled={busy} onClick={() => void action('refresh')}>{t('重新检查')}</button>
         </details>
+        {providerNeedsRepair && <button className="setup-link setup-centered-action" disabled={busy} onClick={() => void action('step', { step: 'providers' })}>{t('返回模型服务')}</button>}
       </>}
       {step !== 'components' && state?.progress && <SetupProgress state={state} cancel={() => void action('cancel')} />}
       {(error || state?.error) && <div className="setup-error" role="alert">{message(error || state?.error || '')}
