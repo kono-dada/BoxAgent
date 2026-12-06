@@ -119,7 +119,7 @@ def session_key_for_node(node: object) -> tuple[str, str] | None:
         isinstance(node, EventNode)
         and node.node_type == NodeType.EVENT
         and node.attributes.get("source_episode_status") != "pending"
-        and node.attributes.get("source") != "visual_memory"
+        and node.attributes.get("source") not in {"visual_memory", "automatic_assistant", "task_result"}
         and (session_id := _session_id(node.attributes))
     ):
         return node_scope(node.attributes), session_id

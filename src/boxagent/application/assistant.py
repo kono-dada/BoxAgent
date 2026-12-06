@@ -41,6 +41,7 @@ from boxagent.domain.interaction.service import (
 )
 from boxagent.domain.memory.contracts import BackendRecord, MemoryUnavailable
 from boxagent.domain.memory.evidence import ordered_recall_sources
+from boxagent.domain.memory.models import TaskMemoryResult
 from boxagent.domain.memory.policy import require_memory_ids
 from boxagent.domain.memory.service import MemoryRecall
 from boxagent.domain.memory.visual import requests_visual_memory
@@ -1101,11 +1102,18 @@ class BoxAgentApplication:
                 public["speech_guidance"] = (
                     "用检索原文回答。涉及多条记忆时核对人物、事件和时间。"
                     "候选 ID 仍可用于查看和删除。只用一两句，不念 ID。"
-                    "区分用户原话、画面观察和推断。"
+                    "区分用户原话、助手旧回复、任务结果、画面观察和推断。"
                 )
                 return public
             if name == "forget_memory":
                 return await self.forget_memory(data["memory_ids"])
+            if name == "curate_memory":
+                return await self.memory.curate_memory(
+                    data["instruction"],
+                    session_id=interaction.session.session_id if interaction else "",
+                    interaction_id=interaction.interaction_id if interaction else "",
+                    source_event_id=interaction.user_event.event_id if interaction else "",
+                )
             if name == "find_skill":
                 return await self.find_skills(
                     data.get("query", ""), limit=int(data.get("limit", 8)))
@@ -1148,6 +1156,12 @@ class BoxAgentApplication:
     ) -> None:
         if interaction is None:
             return
+        if outcome in {"completed", "succeeded"} and summary.strip():
+            self.memory.task_completed(TaskMemoryResult(
+                task_id=task_id, session_id=interaction.session.session_id,
+                interaction_id=interaction.interaction_id,
+                summary=summary, occurred_at=time.time(),
+            ))
         item = await self.notification_outbox.enqueue(
             session_id=interaction.session.session_id,
             interaction_id=interaction.interaction_id,

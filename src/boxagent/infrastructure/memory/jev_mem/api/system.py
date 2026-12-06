@@ -26,7 +26,7 @@ class JevMemSystem:
     def vector_db(self) -> VectorDBInterface:
         return self.trg_memory.vector_db
 
-    def build_memory_from_conversation(self, conversation_data):
+    def build_memory_from_conversation(self, conversation_data: object) -> dict[str, object]:
         """Accept raw observations; LoCoMo samples use the existing sample builder."""
         if hasattr(conversation_data, 'conversation'):
             return self.memory_builder.build_memory(conversation_data)
@@ -51,9 +51,14 @@ class JevMemSystem:
             if not isinstance(metadata, dict):
                 raise ValueError("metadata must be an object")
             observations.append((content, timestamp, metadata))
-        admitted = sum(self.memory_builder.build(content, timestamp, metadata) is not None
-                       for content, timestamp, metadata in observations)
-        return {"admitted": admitted, "rejected": len(observations) - admitted}
+        admitted = 0
+        decisions: list[dict[str, object]] = []
+        for content, timestamp, metadata in observations:
+            admitted += self.memory_builder.build(content, timestamp, metadata) is not None
+            if self.memory_builder.last_decision is not None:
+                decisions.append(self.memory_builder.last_decision)
+        return {"admitted": admitted, "rejected": len(observations) - admitted,
+                "decisions": decisions}
 
     def query(self, question):
         context, evidence = self.query_engine.query(question, top_k=5)

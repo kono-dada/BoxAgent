@@ -16,18 +16,26 @@ from boxagent.domain.memory.activation import (
     build_memory_activation,
 )
 from boxagent.domain.memory.contracts import (
+    AssistantObservationBackend,
     BackendRecord,
     MemoryBackend,
     MemoryJobStore,
     MemoryUnavailable,
     ProfileProjection,
+    TaskResultBackend,
 )
-from boxagent.domain.memory.evidence import PublicMemoryItem, public_memory_items
+from boxagent.domain.memory.evidence import (
+    PublicMemoryItem,
+    memory_source_aliases,
+    public_memory_items,
+)
 from boxagent.domain.memory.grounding import GroundedAnswer
+from boxagent.domain.memory.models import TaskMemoryResult
 from boxagent.domain.memory.policy import (
     MEMORY_QUERY_LIMIT,
     MEMORY_TEXT_LIMIT,
     contains_secret,
+    redact_memory_source,
     require_memory_ids,
     require_text,
 )
@@ -133,6 +141,46 @@ class MemoryService:
                 await self.profile_projector.observe(node)
         await self._refresh_projection()
         return result
+
+    @property
+    def admits_assistant_replies(self) -> bool:
+        return isinstance(self.backend, AssistantObservationBackend)
+
+    async def observe_assistant_message(
+        self, content: str, *, user_text: str, session_id: str, interaction_id: str,
+        source_event_id: str, occurred_at: float, completed: bool = True,
+    ) -> BackendRecord:
+        if not content.strip():
+            return {"admitted": 0, "rejected": 0}
+        if contains_secret(content):
+            return {"admitted": 0, "rejected": 1, "reason": "secret"}
+        if not completed:
+            return {"admitted": 0, "rejected": 1, "reason": "assistant_uncertain"}
+        backend = self._require_backend()
+        if not isinstance(backend, AssistantObservationBackend):
+            return {"admitted": 0, "rejected": 0}
+        if len(content) > MEMORY_TEXT_LIMIT:
+            return {"admitted": 0, "rejected": 1, "reason": "assistant_low_value"}
+        return await backend.observe_assistant_message({
+            "content": content.strip(),
+            "timestamp": datetime.fromtimestamp(occurred_at, UTC).isoformat(),
+            "metadata": {"session_id": session_id, "interaction_id": interaction_id,
+                         "source_event_id": source_event_id},
+        }, user_text=redact_memory_source(user_text)[:MEMORY_TEXT_LIMIT])
+
+    async def record_task_result(self, result: TaskMemoryResult) -> BackendRecord:
+        summary = result.summary.strip()
+        if not summary:
+            return {"admitted": 0, "rejected": 0}
+        if contains_secret(summary):
+            return {"admitted": 0, "rejected": 1, "reason": "secret"}
+        if not isinstance(self.backend, TaskResultBackend):
+            return {"admitted": 0, "rejected": 0}
+        return await self.backend.record_task_result(TaskMemoryResult(
+            task_id=require_text(result.task_id, name="task_id", limit=160),
+            session_id=result.session_id, interaction_id=result.interaction_id,
+            summary=summary[:MEMORY_TEXT_LIMIT], occurred_at=result.occurred_at,
+        ))
 
     async def remember(
         self,
@@ -265,6 +313,23 @@ class MemoryService:
             query=query, selected_id=selected_id,
             node_limit=node_limit, edge_limit=edge_limit)
 
+    async def _forget_projections(self, memory_ids: list[str], deleted: object) -> None:
+        sources = dict.fromkeys(memory_ids)
+        if isinstance(deleted, list):
+            for item in deleted:
+                if not isinstance(item, dict):
+                    continue
+                if isinstance(identity := item.get("id"), str) and identity.strip():
+                    sources[identity.strip()] = None
+                if isinstance(metadata := item.get("metadata"), dict):
+                    sources.update(dict.fromkeys(memory_source_aliases(metadata)))
+        self.recalled_memory_ids.difference_update(sources)
+        for source_id in sources:
+            self.recalled_memory_content.pop(source_id, None)
+            if self.profile_projector is not None:
+                await self.profile_projector.forget(source_id)
+        await self._refresh_projection()
+
     async def delete_node(
         self, memory_id: object, *,
         on_deleted: Callable[[object], Awaitable[None]] | None = None,
@@ -273,11 +338,7 @@ class MemoryService:
         result = await self._require_backend().forget([memory_id])
         if on_deleted is not None:
             await on_deleted(result.get("deleted"))
-        self.recalled_memory_ids.discard(memory_id)
-        self.recalled_memory_content.pop(memory_id, None)
-        if self.profile_projector is not None:
-            await self.profile_projector.forget(memory_id)
-        await self._refresh_projection()
+        await self._forget_projections([memory_id], result.get("deleted"))
         deleted = public_memory_items(result.get("deleted", []))
         return {"status": "succeeded" if deleted else "not_found",
                 "deleted": deleted, "missing": result.get("missing", []),
@@ -296,12 +357,7 @@ class MemoryService:
         if on_deleted is not None:
             await on_deleted(result.get("deleted"))
         deleted = public_memory_items(result.get("deleted", []))
-        self.recalled_memory_ids.difference_update(memory_ids)
-        for memory_id in memory_ids:
-            self.recalled_memory_content.pop(memory_id, None)
-            if self.profile_projector is not None:
-                await self.profile_projector.forget(memory_id)
-        await self._refresh_projection()
+        await self._forget_projections(memory_ids, result.get("deleted"))
         return {"status": "succeeded" if deleted else "not_found",
                 "message": f"已删除 {len(deleted)} 条记忆。" if deleted
                 else "没有找到可删除的记忆。",

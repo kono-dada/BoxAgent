@@ -29,6 +29,7 @@ try:
     from boxagent.infrastructure.memory.jev_mem.core.jev_mem_policies import (
         MemoryAdmission,
         MemoryTypeScores,
+        WritePolicy,
     )
     from boxagent.infrastructure.memory.jev_mem.core.memory_builder import (
         MemoryAdmissionUnavailable,
@@ -589,6 +590,67 @@ class AutomaticAdmissionTests(unittest.TestCase):
         self.builder._build_magma = Mock()
         self.metadata = {"source": "automatic", "source_event_id": "evt-fixture"}
 
+    def test_admission_reasons_are_collected_with_source_and_signals(self) -> None:
+        from boxagent.infrastructure.memory.jev_mem.api.system import JevMemSystem
+
+        self._prepare_admitted_write()
+        base = MemoryAdmission(.05, .1, .1, .1, 0)
+        memory_type = MemoryTypeScores(.1, .8, .1, .9)
+        self.builder.write_policy.assess_observation.side_effect = [
+            (replace(base, redundancy=.9, current_only=.9), memory_type),
+            (replace(base, current_only=.9), memory_type),
+            (replace(base, one_off_request=.9), memory_type),
+            (base, memory_type),
+            (replace(base, recallable_evidence=.85), memory_type),
+        ]
+        self.builder.write_policy.memory_type.return_value = memory_type
+        self.builder.write_policy.relations.return_value = []
+        system = object.__new__(JevMemSystem)
+        system.memory_builder = self.builder
+        result = system.build_memory_from_conversation([
+            {"content": "有效样本内容", "metadata": {**self.metadata, "explicit": n == 5,
+                                                  "source_event_id": f"evt-{n}"}}
+            for n in range(6)
+        ])
+        self.assertEqual((result["admitted"], result["rejected"]), (2, 4))
+        decisions = result["decisions"]
+        self.assertEqual([row["reason"] for row in decisions],
+                         ["duplicate", "current_only", "one_off_request", "low_score",
+                          "admitted", "explicit"])
+        self.assertEqual([row["source_event_id"] for row in decisions],
+                         [f"evt-{n}" for n in range(6)])
+        self.assertEqual(decisions[2]["signals"]["one_off_request"], .9)
+        self.assertEqual(decisions[4]["score"], .85)
+        self.assertTrue(decisions[4]["memory_id"])
+        self.assertEqual(self.builder.last_decision, decisions[-1])
+
+    def test_worker_forwards_admission_and_reused_provenance(self) -> None:
+        from boxagent.infrastructure.memory.jev_mem.core.graph_db import EventNode
+        from boxagent.infrastructure.memory.jev_mem.worker import Worker
+
+        node = EventNode(node_id="existing", content_narrative="原话",
+                         attributes={"source_event_id": "old", "entities": ["锡林河"]})
+        fresh = {"status": "rejected", "memory_id": "", "source_event_id": "new",
+                 "score": 0.0, "reason": "current_only", "signals": {"current_only": .97}}
+        worker = object.__new__(Worker)
+        worker.system = Mock()
+        worker.system.graph_db.nodes = {node.node_id: node}
+        worker.system.build_memory_from_conversation.return_value = {
+            "admitted": 0, "rejected": 1, "decisions": [fresh],
+        }
+        worker.save_remember_checkpoint = Mock()
+
+        def observation(event_id: str) -> dict[str, object]:
+            return {"content": "原话", "metadata": {"source_event_id": event_id}}
+
+        receipt = worker.handle({"operation": "remember",
+                                 "observations": [observation("old"), observation("new")]})
+        self.assertEqual(receipt["decisions"], [fresh, {
+            "status": "admitted", "memory_id": "existing", "source_event_id": "old",
+            "score": 1.0, "reason": "deduplicated", "signals": {},
+        }])
+        self.assertEqual(receipt["reused"][0]["metadata"]["entities"], ["锡林河"])
+
     def test_admission_outage_never_falls_back_to_unchecked_storage(self) -> None:
         self.builder.write_policy.assess_observation.return_value = None
         with self.assertRaises(MemoryAdmissionUnavailable):
@@ -598,6 +660,26 @@ class AutomaticAdmissionTests(unittest.TestCase):
         self.builder.trg.graph_db.add_node.assert_not_called()
         self.builder.jev.audit.emit.assert_called_with(
             "memory_admission_unavailable", source_event_id="evt-fixture")
+
+    def test_production_admission_with_a_mock_decision_provider(self) -> None:
+        from boxagent.infrastructure.memory.jev_mem.worker import JEV_PROFILE
+
+        self._prepare_admitted_write()
+        config = replace(JevMemConfig.load(JEV_PROFILE), jev_mock=True)
+        client = JevClient(config)
+        self.builder.jev_config = config
+        self.builder.write_policy = WritePolicy(client, config)
+        with patch.object(client, "evaluate", wraps=client.evaluate) as evaluate:
+            for noise in ("Coco", "哪首呀？"):
+                self.assertIsNone(self.builder.build(noise, metadata=self.metadata))
+            self.builder._store_jev_node.assert_not_called()
+            self.assertIsNotNone(self.builder.build("我家的猫叫糯米", metadata=self.metadata))
+            self.assertIsNotNone(self.builder.build(
+                "OK", metadata={**self.metadata, "explicit": True},
+            ))
+        self.assertEqual([call.args[0] for call in evaluate.call_args_list], [
+            "observation", "observation", "observation", "memory_type",
+        ])
 
     def test_filler_is_rejected_by_the_decision_model(self) -> None:
         self.builder.write_policy.assess_observation.return_value = (
@@ -716,7 +798,7 @@ class AutomaticAdmissionTests(unittest.TestCase):
         self.assertEqual(config.traversal_policy, "balanced")
         self.assertEqual(direct.call_args.kwargs["jev_config"].traversal_policy, "legacy")
         self.assertTrue(config.write_enabled)
-        self.assertFalse(config.admission_enabled)
+        self.assertTrue(config.admission_enabled)
         self.assertEqual((config.anchor_count, config.total_graph_budget), (30, 80))
         self.assertEqual((config.answer_top_k, config.multihop_top_k), (40, 50))
         self.assertEqual(config.continue_threshold, .15)
@@ -781,6 +863,268 @@ class AutomaticAdmissionTests(unittest.TestCase):
             self.assertEqual(result["activation"]["nodes"][0]["content"], "我喜欢爵士乐")
             self.assertEqual(result["activation"]["nodes"][0]["dia_id"], "D1:1")
             self.assertFalse(audit_path.exists())
+
+
+@unittest.skipIf(JevClient is None, "需要 Jev-Mem 解释器")
+class SelectiveAssistantTests(unittest.TestCase):
+    def test_local_and_model_gates(self) -> None:
+        from boxagent.infrastructure.memory.jev_mem.core.jev_mem_policies import (
+            assistant_local_rejection,
+        )
+
+        for text, user, expected in (
+            ("好的，收到！", "你好", "assistant_chitchat"),
+            ("我不确定，可能已经发出了。", "发了吗", "assistant_uncertain"),
+            ("文件存放在桌面上的备份目录。", "文件存放在桌面上的备份目录", "assistant_redundant"),
+            ("嗯？", "你好", "assistant_low_value"),
+            ("先用 sha256 校验，再比对生成的两个摘要。", "怎样核对文件？", ""),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(assistant_local_rejection(text, user), expected)
+        config = JevMemConfig(jev_mock=True)
+        policy = WritePolicy(Mock(), config)
+        baseline = {"grounded": .75, "future_utility": .90, "substantive": .95,
+                    "chitchat": 0.0, "uncertain": 0.0, "redundancy": 0.0}
+        for expected, overrides in (
+            ("assistant_admitted", {}), ("assistant_gate_rejected", {"grounded": .74}),
+            ("assistant_chitchat", {"chitchat": .50}), ("assistant_uncertain", {"uncertain": .50}),
+            ("assistant_redundant", {"redundancy": .50}),
+        ):
+            with self.subTest(reason=expected):
+                policy.client.evaluate.return_value = ProbabilityResult(
+                    {**baseline, **overrides}, "mock",
+                )
+                decision = policy.assess_assistant("先校验文件摘要。", "怎样核对文件？")
+                assert decision is not None
+                self.assertEqual(decision.reason, expected)
+                self.assertEqual(decision.score, overrides.get("grounded", .75))
+                operation, state, questions = policy.client.evaluate.call_args.args
+                self.assertEqual(operation, "assistant_observation")
+                self.assertEqual(state["user_text"], "怎样核对文件？")
+                self.assertEqual(set(questions), set(baseline))
+
+    def test_worker_routes_persist_query_and_inspect_with_causality(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        from boxagent.infrastructure.memory.jev_mem.core.graph_db import EpisodeNode
+        from boxagent.infrastructure.memory.jev_mem.core.session_consolidation import (
+            session_key_for_node,
+        )
+        from boxagent.infrastructure.memory.jev_mem.worker import Worker
+
+        encoder = Mock(
+            dimension=3, model_identifier="test:3", device="cpu",
+            encode=Mock(return_value=np.array([[1., 0., 0.]])),
+            encode_document=Mock(return_value=np.array([[1., 0., 0.]])),
+            encode_query=Mock(return_value=np.array([[1., 0., 0.]])),
+            encode_with_timeout=Mock(return_value=np.array([[1., 0., 0.]])),
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("boxagent.infrastructure.memory.jev_mem.core.trg_memory.VectorEncoder",
+                  return_value=encoder),
+        ):
+            cache = Path(tmp)
+            worker = Worker(cache, "mock", durable_remember=True)
+            metadata = {"session_id": "session", "interaction_id": "interaction"}
+            time = datetime(2026, 12, 6, tzinfo=UTC)
+            user = worker.handle({"operation": "remember", "observations": [{
+                "content": "Record the report workflow for future backup audits.",
+                "metadata": {**metadata, "source_event_id": "user",
+                             "role": "user", "explicit": True},
+                "timestamp": time.isoformat(),
+            }]})["created"][0]["id"]
+            reply_request = {
+                "operation": "observe_assistant_message", "user_text": "How can I verify a file?",
+                "observation": {
+                    "content": "Use sha256sum to compare report hashes across copies.",
+                    "metadata": {**metadata, "source_event_id": "assistant"},
+                    "timestamp": time.isoformat(),
+                },
+            }
+            task_request = {"operation": "record_task_result", "task": {
+                **metadata, "task_id": "report", "summary": "Generated the audit report checksum.",
+                "occurred_at": time.timestamp(),
+            }}
+            builder = worker.system.memory_builder
+            with patch.object(builder.jev, "evaluate", wraps=builder.jev.evaluate) as calls:
+                for text, reason in [("好的", "assistant_chitchat"),
+                                     ("我无法确认", "assistant_uncertain"),
+                                     ("How can I verify a file?", "assistant_redundant")]:
+                    rejected = worker.handle({**reply_request, "observation": {
+                        **reply_request["observation"], "content": text,
+                    }})
+                    self.assertEqual(rejected["decisions"][0]["reason"], reason)
+                calls.assert_not_called()
+                task = worker.handle(task_request)["created"][0]
+                calls.assert_not_called()
+                assistant = worker.handle(reply_request)["created"][0]
+                self.assertEqual([call.args[0] for call in calls.call_args_list],
+                                 ["assistant_observation"])
+            self.assertEqual(assistant["metadata"]["source"], "automatic_assistant")
+            self.assertEqual(task["type"], "EPISODE")
+            self.assertEqual(task["metadata"]["source_event_id"], "task:report")
+            saved_worker = Worker(cache, "mock", durable_remember=True)
+            graph = saved_worker.system.graph_db
+            episode = graph.nodes[task["id"]]
+            self.assertIsInstance(episode, EpisodeNode)
+            self.assertEqual(episode.event_node_ids, [user])
+            self.assertIsNone(session_key_for_node(episode))
+            self.assertIsNone(session_key_for_node(graph.nodes[assistant["id"]]))
+            self.assertEqual(saved_worker.handle(task_request)["reused"][0]["id"], task["id"])
+            self.assertEqual(saved_worker.handle(reply_request)["reused"][0]["id"], assistant["id"])
+            self.assertEqual(len(graph.nodes), 3)
+            by_keyword = saved_worker.system.query_engine._keyword_search("checksum")
+            self.assertIn(task["id"], [node.node_id for node in by_keyword])
+            snapshot = saved_worker.handle({"operation": "inspect", "selected_id": task["id"]})
+            self.assertEqual(snapshot["nodes"][0]["source"], "task_result")
+            self.assertEqual([(edge["source"], edge["type"], edge["subtype"], edge["target"])
+                              for edge in snapshot["edges"]],
+                             [(task["id"], "CAUSAL", "RESULT_OF", user)])
+            recalled = saved_worker.handle({
+                "operation": "query", "question": "When was the audit report checksum generated?",
+                "mode": "deep", "top_k": 3,
+            })
+            self.assertIn(task["id"], [item["id"] for item in recalled["memories"]])
+            self.assertIn("[任务执行结果]", recalled["evidence"])
+            self.assertIn("[助手曾回复]", recalled["evidence"])
+            user_payload = {
+                "content": assistant["content"], "timestamp": time.isoformat(),
+                "metadata": {**metadata, "source_event_id": "confirmation", "source": "automatic",
+                             "role": "user"},
+            }
+            policy = saved_worker.system.memory_builder.write_policy
+            with patch.object(
+                policy, "assess_observation", wraps=policy.assess_observation,
+            ) as gate:
+                saved_worker.handle({"operation": "remember", "observations": [user_payload]})
+                _, duplicate, recent = gate.call_args.args
+                self.assertFalse(duplicate)
+                self.assertNotIn(assistant["id"], [row["id"] for row in recent])
+
+
+
+@unittest.skipIf(JevClient is None, "需要 Jev-Mem 解释器")
+class ForgetCleanupTests(unittest.TestCase):
+    def test_forget_prunes_derived_records_and_auxiliary_entities_atomically(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        from boxagent.infrastructure.memory.jev_mem.core.graph_db import (
+            EpisodeNode,
+            EventNode,
+            Link,
+            LinkType,
+            NodeType,
+        )
+        from boxagent.infrastructure.memory.jev_mem.worker import Worker
+
+        encoder = Mock(dimension=3, model_identifier="test:3", device="cpu")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("boxagent.infrastructure.memory.jev_mem.core.trg_memory.VectorEncoder",
+                  return_value=encoder),
+        ):
+            cache = Path(tmp)
+            worker = Worker(cache, "mock", durable_remember=True)
+            graph, vectors = worker.system.graph_db, worker.system.vector_db
+            index = worker.system.memory_builder.node_index
+            task = EpisodeNode(node_id="task:report", attributes={"source": "task_result"})
+            graph.add_node(task)
+            graph.add_node(EventNode(node_id="drop", attributes={
+                "scope": "one", "source_event_id": "event-drop", "dia_id": "D1:1",
+                "source_event_ids": ["old-drop", "shared", "", 7],
+            }))
+            graph.add_node(EventNode(node_id="keep", attributes={
+                "scope": "one", "source_event_ids": ["evidence-keep", "shared"],
+            }))
+            graph.add_node(EventNode(node_id="other", attributes={
+                "scope": "two", "source_event_id": "event-drop",
+            }))
+            auxiliaries = ["isolated", "formerly-linked", "still-linked"]
+            for identity in auxiliaries:
+                graph.add_node(EventNode(node_id=identity, node_type=NodeType.ENTITY))
+                self.assertTrue(vectors.add_vector(identity, np.array([1., 0., 0.])))
+            index["alias"] = set(auxiliaries)
+            graph.add_link(Link(link_id="only", source_node_id="drop",
+                                target_node_id="formerly-linked", link_type=LinkType.ENTITY))
+            graph.add_link(Link(link_id="remaining", source_node_id="keep",
+                                target_node_id="still-linked", link_type=LinkType.ENTITY))
+            graph.add_link(Link(link_id="task-edge", source_node_id=task.node_id,
+                                target_node_id="drop", link_type=LinkType.CAUSAL,
+                                properties={"sub_type": "RESULT_OF"}))
+
+            store = worker.claim_store
+            store.upsert_claim(scope="one", subject="user", predicate="city", value="Tokyo",
+                               source_ids=["event-drop"])
+            orphan = store.upsert_claim(
+                scope="one", subject="user", predicate="nickname", value="Former",
+                source_ids=["missing"], valid_from="2026-01-01",
+            )
+            current = store.upsert_claim(
+                scope="one", subject="user", predicate="nickname", value="Current",
+                source_ids=["old-drop", "evidence-keep"], valid_from="2026-02-01",
+            )
+            predecessor = store.upsert_claim(
+                scope="one", subject="user", predicate="workplace", value="Former company",
+                source_ids=["shared"], valid_from="2026-01-01",
+            )
+            store.upsert_claim(
+                scope="one", subject="user", predicate="workplace", value="New company",
+                source_ids=["missing-too"], valid_from="2026-02-01",
+            )
+            for scope, topic, source in (
+                ("one", "Drop by alias", "old-drop"),
+                ("one", "Already dangling", "missing"),
+                ("two", "Keep matching scope", "event-drop"),
+            ):
+                store.upsert_topic_card(scope=scope, session_id="session", person="Ada",
+                                        topic=topic, source_ids=[source], summary=topic)
+            worker.save_remember_checkpoint()
+
+            snapshot = worker.handle({"operation": "inspect"})
+            self.assertIn(["drop"], [row["resolved_source_ids"] for row in snapshot["claims"]])
+            self.assertEqual(store.claims[current.claim_id].supersedes, orphan.claim_id)
+            request = {"operation": "forget", "memory_ids": ["drop"]}
+            with (
+                patch.object(vectors, "delete_vector", return_value=False),
+                self.assertRaisesRegex(RuntimeError, "failed to delete vector"),
+            ):
+                worker.handle(request)
+            self.assertIn("drop", graph.nodes)
+            self.assertTrue(vectors.exists("formerly-linked"))
+            self.assertEqual(index["alias"], set(auxiliaries))
+            self.assertIn("task-edge", graph.links)
+
+            result = worker.handle(request)
+            self.assertEqual({row["id"] for row in result["deleted"]},
+                             {"drop", "isolated", "formerly-linked"})
+            self.assertEqual(result["claims_removed"], 3)
+            self.assertEqual(result["cards_removed"], 2)
+            self.assertEqual(set(graph.nodes), {"keep", "other", "still-linked", task.node_id})
+            self.assertEqual(set(graph.links), {"remaining"})
+            self.assertEqual(index["alias"], {"still-linked"})
+            self.assertFalse(vectors.exists("formerly-linked"))
+            self.assertFalse(vectors.exists("isolated"))
+            self.assertTrue(vectors.exists("still-linked"))
+
+            reopened = Worker(cache, "mock", durable_remember=True)
+            reloaded = reopened.claim_store
+            self.assertEqual(reloaded.claims[current.claim_id].source_ids, ("evidence-keep",))
+            self.assertIsNone(reloaded.claims[current.claim_id].supersedes)
+            self.assertEqual(reloaded.claims[predecessor.claim_id].status, "superseded")
+            self.assertIsNone(reloaded.claims[predecessor.claim_id].superseded_by)
+            self.assertEqual([row.topic for row in reloaded.cards.values()],
+                             ["Keep matching scope"])
+            scoped = reopened.handle({"operation": "inspect"})
+            self.assertEqual(scoped["cards"][0]["resolved_source_ids"], ["other"])
+            self.assertEqual(set(reopened.system.graph_db.nodes), set(graph.nodes))
+            self.assertFalse(reopened.system.vector_db.exists("formerly-linked"))
 
 
 if __name__ == "__main__":

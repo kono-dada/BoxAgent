@@ -501,6 +501,40 @@ def test_apply_keeps_ids_and_reuses_cross_session_links(tmp_path: Path) -> None:
     assert set(system.graph_db.links) == first_ids
 
 
+def test_consolidation_replaces_session_cards_and_reindexes_sources(tmp_path: Path) -> None:
+    system = OfflineSystem(tmp_path)
+    system.graph_db.add_node(_event("anchor", "s1", "D1:1", ["Neovim"]))
+    path = tmp_path / "claims_cards.json"
+    store = ClaimCardStore(path)
+    previous = store.upsert_topic_card(
+        session_id="s1", topic="Editors", person="Ada", summary="Previous summary",
+        source_ids=["old-source"], recorded_at="2026-10-01T00:00:00Z",
+    )
+    stale = store.upsert_topic_card(
+        session_id="s1", topic="Overlapping editors", person="Ada", summary="Redundant card",
+        source_ids=["stale-source"],
+    )
+    keep = [
+        store.upsert_topic_card(
+            scope=scope, session_id=session, topic="Editors", person="Ada",
+            summary="Preserve this card", source_ids=["other-source"],
+        )
+        for scope, session in (("default", "s2"), ("other", "s1"))
+    ]
+    result = apply_consolidation_plan(system, store, _plan())
+    assert result["cards_upserted"] == 1
+    assert stale.card_id not in store.cards
+    current = store.cards[previous.card_id]
+    assert current.recorded_at == previous.recorded_at
+    assert current.source_ids == ("anchor",)
+    assert {"old-source", "stale-source"}.isdisjoint(store.source_to_cards)
+    assert [store.cards[card.card_id] for card in keep] == keep
+    assert ClaimCardStore(path).cards == store.cards
+    revision = store.revision
+    assert apply_consolidation_plan(system, store, _plan())["cards_upserted"] == 0
+    assert store.revision == revision
+
+
 def test_apply_merges_grounded_entities_into_keywords_and_postings(tmp_path: Path) -> None:
     system = OfflineSystem(tmp_path)
     anchor = _event("anchor", "s1", "D1:1", [])
@@ -685,8 +719,19 @@ def test_worker_roundtrip_and_scoped_forget(tmp_path: Path) -> None:
     off = worker.handle({**query, "structured_mode": "off"})
     assert off["evidence"] == before["evidence"]
     assert off["trace"]["retrieved_dia_ids"] == ["D2:1"]
-    assert "Active Structured Claims" not in worker.handle({**query, "mode": "direct"})["evidence"]
+    direct = worker.handle({**query, "mode": "direct"})
+    assert "Active Structured Claims" not in direct["evidence"]
+    assert [item["id"] for item in direct["supporting_memories"]] == ["anchor"]
+    assert [(row["value"], row["status"], row["source_ids"]) for row in direct["claims"]] == [
+        ("Neovim", "active", ["D1:1"]),
+    ]
+    assert [(row["topic"], row["source_ids"]) for row in direct["cards"]] == [
+        ("editors", ["D1:1"]),
+    ]
+    assert "retrieved_dia_ids" in direct["trace"] and "raw_dia_ids" not in direct["trace"]
+    assert "claims" not in worker.handle({**query, "mode": "direct", "structured_mode": "off"})
 
+    system.graph_db.add_node(_event("other-source", "s1", "D1:1", [], scope="other"))
     worker.claim_store.upsert_topic_card(
         scope="other",
         session_id="s1",

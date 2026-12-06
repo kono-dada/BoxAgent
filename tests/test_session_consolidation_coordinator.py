@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from urllib.request import Request
 
 import pytest
@@ -15,6 +15,7 @@ import pytest
 from boxagent.application.memory import MemoryModule
 from boxagent.application.memory_consolidation import MemoryConsolidationCoordinator
 from boxagent.application.memory_ingestion import MemoryIngestionCoordinator
+from boxagent.application.memory_profile import DeepSeekProfileConstructor
 from boxagent.bootstrap.memory import create_memory_module
 from boxagent.bootstrap.settings import load_settings
 from boxagent.domain.conversation.models import ProductEvent
@@ -39,6 +40,108 @@ async def wait_until(predicate: Callable[[], bool]) -> None:
     async with asyncio.timeout(2):
         while not predicate():
             await asyncio.sleep(0.001)
+
+
+def test_bootstrap_loads_only_bounded_non_secret_profile_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = [
+        ProductEvent(
+            sequence=i, event_id=str(i), type=kind, session_id="s1", occurred_at=i,
+            role=role, content=content,
+        )
+        for i, (kind, role, content) in enumerate([
+            ("message.final", "user", "旧历史"),
+            *(("message.final", "assistant", f"第{i}句" + "字" * 260) for i in range(6)),
+            ("message.final", "user", "我的密码是 secret123"),
+            ("message.delta", "assistant", "还未结束"),
+            ("message.final", "user", "我喜欢这首歌"),
+            ("message.final", "assistant", "晚于原话的消息"),
+        ], 1)
+    ]
+    propose = AsyncMock(return_value=[])
+    monkeypatch.setattr(DeepSeekProfileConstructor, "propose", propose)
+    module = create_memory_module(
+        app_settings=replace(load_settings(), data_dir=tmp_path),
+        conversation_store=Mock(read_events=AsyncMock(return_value=events)), runtime_host=Mock(),
+        model="", provider="", log=Mock(), backend_override=Mock(),
+    )
+
+    async def scenario() -> None:
+        projector = module._service.profile_projector
+        assert projector is not None
+        for source_event_id in (events[-2].event_id, "not-in-log"):
+            await projector.observe({
+                "id": "turn", "content": "我喜欢这首歌",
+                "metadata": {"session_id": "s1", "source_event_id": source_event_id},
+            })
+
+    asyncio.run(scenario())
+    anchored, fallback = [call.kwargs["recent_context"] for call in propose.await_args_list]
+    assert len(anchored) == len(fallback) == 6
+    assert anchored[0].startswith("assistant: 第1句")
+    assert len(anchored[0]) == len("assistant: ") + 240
+    assert anchored[-1] == "assistant: 晚于原话的消息"
+    assert fallback[-1] == "assistant: 晚于原话的消息"
+    assert all("密码" not in line and "我喜欢这首歌" not in line for line in anchored + fallback)
+
+
+def test_same_turn_reply_context_is_shared_by_profile_and_deepseek(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = [
+        ProductEvent(
+            sequence=i, event_id=str(i), type="message.final", session_id="s1",
+            occurred_at=i, interaction_id=interaction_id, role=role, content=content,
+        )
+        for i, (role, interaction_id, content) in enumerate([
+            ("user", "turn", "我喜欢西林和"),
+            ("assistant", "other", "别的会话内容"),
+            ("assistant", "turn", "验证码是 123456"),
+            ("assistant", "turn", "你喜欢《锡林河》。"),
+            ("user", None, "我喜欢这首歌"),
+            ("assistant", None, "这首歌是《锡林河》。"),
+            ("user", None, "后面的话"),
+            ("user", None, "此轮没有助手"),
+            ("user", None, "下轮"),
+            ("assistant", None, "不能错配给上一轮"),
+        ], 1)
+    ]
+    turns = (
+        SessionTurn("m1", "s1", "user", "", "我喜欢西林和", source_event_ids=("1",)),
+        SessionTurn("m2", "s1", "user", "", "我喜欢这首歌", source_event_ids=("5",)),
+        SessionTurn("m3", "s1", "user", "", "此轮没有助手", source_event_ids=("8",)),
+    )
+    baseline = [asdict(turn) for turn in turns]
+    propose = AsyncMock(return_value=[])
+    monkeypatch.setattr(DeepSeekProfileConstructor, "propose", propose)
+    backend = JevMemWorker(command=["unused"], cache_dir=tmp_path)
+    monkeypatch.setattr(backend, "consolidation_available", lambda: True)
+    module = create_memory_module(
+        app_settings=replace(load_settings(), data_dir=tmp_path, deepseek_api_key="fixture"),
+        conversation_store=Mock(read_events=AsyncMock(return_value=events)),
+        runtime_host=Mock(), model="", provider="", log=Mock(), backend_override=backend,
+    )
+    plan = ConsolidationPlan("default", "s1", {}, [], [])
+    extractor = Mock(extract_session=Mock(return_value=plan))
+
+    async def scenario() -> None:
+        assert module._consolidation is not None
+        assert await module._consolidation._extract(extractor, turns, "default", "s1") is plan
+        projector = module._service.profile_projector
+        assert projector is not None
+        await projector.observe({
+            "content": "我喜欢西林和",
+            "metadata": {"session_id": "s1", "source_event_ids": ["1"]},
+        })
+
+    asyncio.run(scenario())
+    extractor.extract_session.assert_called_once_with(
+        turns, scope="default", session_id="s1",
+        assistant_replies={"m1": "你喜欢《锡林河》。", "m2": "这首歌是《锡林河》。"},
+    )
+    assert [asdict(turn) for turn in turns] == baseline
+    assert propose.await_args.kwargs["recent_context"] == ["assistant: 你喜欢《锡林河》。"]
 
 
 class Backend:
@@ -123,6 +226,7 @@ def test_defaults_and_product_opt_out(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert settings.memory_consolidation_min_turns == 6
     assert JevMemConfig().use_claims_and_cards is False
     assert JevMemConfig.load(JEV_PROFILE).use_claims_and_cards is True
+    assert JevMemConfig.load(JEV_PROFILE).admission_enabled is True
 
     def health_config(*, enabled: bool = True) -> bool:
         # Keep session composition real and stub only worker I/O.

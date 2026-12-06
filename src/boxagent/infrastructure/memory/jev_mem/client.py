@@ -17,7 +17,8 @@ from boxagent.domain.memory.consolidation import (
     ConsolidationSummary,
     SessionTurn,
 )
-from boxagent.domain.memory.contracts import MemoryUnavailable
+from boxagent.domain.memory.contracts import BackendRecord, MemoryUnavailable
+from boxagent.domain.memory.models import TaskMemoryResult
 
 from .core.session_consolidation import parse_session_turn
 
@@ -198,6 +199,14 @@ class JevMemWorker:
         return await self._request(
             "remember_narrative", checkpoint=checkpoint,
             metadata=dict(metadata or {}))
+
+    async def observe_assistant_message(self, observation: BackendRecord, *,
+                                        user_text: str) -> BackendRecord:
+        return await self._request("observe_assistant_message", observation=observation,
+                                   user_text=user_text)
+
+    async def record_task_result(self, result: TaskMemoryResult) -> BackendRecord:
+        return await self._request("record_task_result", task=asdict(result))
 
     async def remember_episode(self, episode: dict[str, Any]) -> dict[str, Any]:
         from boxagent.domain.memory.visual import VisualEpisode

@@ -277,7 +277,8 @@ class DeepSeekProfileConstructor:
                 "Never output unresolved pronouns or vague values such as this song, "
                 "likes this song, that, it, 这首歌, 喜欢这首歌, 这个 or 那个. Resolve them only "
                 'when unambiguously named in recent_context; otherwise return {"patches":[]}.',
-                "Use recent_context only to resolve references in the current observation.",
+                "Use recent_context only to resolve references or clarify spelling in the current "
+                "observation. Never add a fact based solely on an unconfirmed assistant reply.",
                 "Do not infer sensitive traits, diagnoses, politics, income or sexuality.",
                 "Return JSON only: {patches:[{op,path,value,confidence}]}",
                 "Use add, append, replace, or remove. Keep values compact.",
@@ -349,6 +350,9 @@ class ProfileProjector:
             if loader is not None and isinstance(session_id, str) and session_id:
                 event = metadata.get("source_event_id")
                 source_event_id = event if isinstance(event, str) else ""
+                related = metadata.get("source_event_ids")
+                if not source_event_id and isinstance(related, (list, tuple)):
+                    source_event_id = next((item for item in related if isinstance(item, str)), "")
                 try:
                     if _accepts_keyword(loader, "observation"):
                         recent = await cast(_ObservationContextLoader, loader)(

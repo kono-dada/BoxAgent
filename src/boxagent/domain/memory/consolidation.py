@@ -1,6 +1,6 @@
 """Session consolidation values and the ports used by the background job."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypedDict
 
@@ -36,6 +36,13 @@ class ConsolidationSummary(TypedDict):
 class SessionExtractor(Protocol):
     def extract_session(
         self, turns: Sequence[SessionTurn], *, scope: str, session_id: str
+    ) -> ConsolidationPlan: ...
+
+
+class AssistantReplySessionExtractor(SessionExtractor, Protocol):
+    def extract_session(
+        self, turns: Sequence[SessionTurn], *, scope: str, session_id: str,
+        assistant_replies: Mapping[str, str] | None = None,
     ) -> ConsolidationPlan: ...
 
 

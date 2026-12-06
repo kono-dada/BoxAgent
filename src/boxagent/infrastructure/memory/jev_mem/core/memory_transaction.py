@@ -144,7 +144,7 @@ def memory_transaction(
     recover_memory_transaction(cache)
     nodes = {key: node for key in node_ids if (node := graph.get_node(key)) is not None}
     event_fields = {
-        key: (node.attributes, node.embedding_vector)
+        key: (node.attributes, node.embedding_vector, node.content_narrative)
         for key, node in nodes.items()
         if isinstance(node, EventNode)
     }
@@ -167,8 +167,11 @@ def memory_transaction(
             if graph.get_node(key) is None:
                 graph.add_node(node)
             if key in event_fields:
-                attributes, embedding = event_fields[key]
-                graph.update_node(key, {"attributes": attributes, "embedding_vector": embedding})
+                attributes, embedding, text = event_fields[key]
+                graph.update_node(key, {
+                    "attributes": attributes, "embedding_vector": embedding,
+                    "content_narrative": text,
+                })
         current = {link.link_id for node_id in nodes for _, link in graph.iter_neighbors(node_id)}
         for link_id in current - links.keys():
             graph.delete_link(link_id)

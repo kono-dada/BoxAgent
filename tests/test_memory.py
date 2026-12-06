@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -23,7 +24,7 @@ from boxagent.application.memory_profile import (
 )
 from boxagent.domain.conversation import ConversationService
 from boxagent.domain.conversation.models import ContextCheckpoint, RuntimeContextSegment
-from boxagent.domain.memory.contracts import MemoryUnavailable
+from boxagent.domain.memory.contracts import BackendRecord, MemoryUnavailable
 from boxagent.domain.memory.policy import contains_secret, redact_memory_source
 from boxagent.domain.memory.service import MemoryService
 from boxagent.infrastructure.memory.jev_mem import JevMemWorker
@@ -630,6 +631,45 @@ class LegacyMigrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProjectionAndRecallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_projection_uses_session_context_for_a_low_score_correction(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = JsonProfileStore(Path(directory) / "profile.json")
+            await store.apply([{
+                "op": "add", "path": "identity.name", "value": "李勇",
+            }], memory_id="old")
+            context = ["assistant: 你是李勇吗？", "user: 那首歌叫锡林河"]
+            loader = AsyncMock(return_value=context)
+
+            async def load_recent(session_id: str, source_event_id: str) -> list[str]:
+                return await loader(session_id, source_event_id)
+
+            class Constructor:
+                async def propose(
+                    self, observation: str, current_fields: Mapping[str, BackendRecord],
+                    *, recent_context: Sequence[str] = (),
+                ) -> list[BackendRecord]:
+                    assert observation == "不是李勇，是L e o n。"
+                    assert current_fields["identity.name"]["value"] == "李勇"
+                    assert list(recent_context) == context
+                    return [{"op": "replace", "path": "identity.name", "value": "Leon"}]
+
+            projector = ProfileProjector(store, Constructor(), context_loader=load_recent)
+            await projector.observe({
+                "id": "turn", "content": "不是李勇，是L e o n。",
+                "metadata": {
+                    "session_id": "session", "source_event_id": "source",
+                    "jev_mem": {"memory_type": {"semantic": .24}},
+                },
+            })
+            loader.assert_awaited_once_with("session", "source")
+            assert (await store.load())["fields"]["identity.name"]["value"] == "Leon"
+            for invalid in (" likes this song ", "这首歌", ["爵士乐", "THAT"]):
+                delta = await store.apply([{
+                    "op": "replace", "path": "preferences.music", "value": invalid,
+                }], memory_id="bad")
+                assert delta["changed"] == []
+            assert set((await store.load())["fields"]) == {"identity.name"}
+
     async def test_explorer_profile_keeps_full_values_and_drops_deleted_sources(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = JsonProfileStore(Path(directory) / "profile.json")
@@ -770,6 +810,36 @@ class ProjectionAndRecallTests(unittest.IsolatedAsyncioTestCase):
             evidence = await module.evidence("继续做", session_id="ses-1")
             self.assertEqual({item["kind"] for item in evidence},
                              {"profile", "event", "narrative"})
+
+    async def test_voice_packet_keeps_structured_facts_and_chronological_corrections(self) -> None:
+        def item(identity: str, content: str, timestamp: str) -> BackendRecord:
+            return {"id": identity, "content": content, "timestamp": timestamp,
+                    "type": "EVENT", "metadata": {"speaker": "user"}}
+
+        anchor = item("a", "我喜欢这首歌。", "2026-12-06T10:00:01Z")
+        source = item("b", "歌曲叫锡林河。", "2026-12-06T10:00:02Z")
+        correction = item("c", "锡纸的锡、森林的林、河流的河。", "2026-12-06T10:00:03Z")
+        echo = item("echo", "  哪首呀？", "2026-12-06T10:00:04Z")
+        backend = Mock()
+        backend.query = AsyncMock(return_value={
+            "memories": [echo, anchor],
+            "supporting_memories": [correction, anchor, source, echo],
+            "claims": [
+                {"subject": "user", "predicate": "song", "value": "误听", "status": "superseded"},
+                {"subject": "user", "predicate": "song", "value": "锡林河", "status": "active"},
+            ],
+            "cards": [{"topic": "音乐", "summary": "纠正歌名为锡林河", "date": "2026-12-06"}],
+        })
+        packet = await MemoryModule(MemoryService(backend)).context_packet("哪首呀?")
+        body = packet.split("\n")[2]
+        self.assertLessEqual(len(body), 1100)
+        self.assertIn("先调用 recall_memory", packet)
+        data = json.loads(body)
+        assert list(data) == ["claims", "evidence", "supporting_memories", "cards"]
+        assert data["claims"][0]["value"] == "锡林河"
+        assert [entry["id"] for entry in data["evidence"]] == ["a"]
+        assert [entry["id"] for entry in data["supporting_memories"]] == ["b", "c"]
+        assert data["supporting_memories"][1]["speaker"] == "user"
 
     async def test_checkpoint_projects_narrative(self):
         backend = RecordingBackend()

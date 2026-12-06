@@ -321,6 +321,81 @@ def test_vector_db_lossless_reindex_on_model_upgrade(
     assert len(documents) == 2
 
 
+def test_explicit_same_turn_rewrites_index_and_vector_and_preserves_original_asr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    np = pytest.importorskip("numpy")
+    from boxagent.infrastructure.memory.jev_mem.core import trg_memory
+    from boxagent.infrastructure.memory.jev_mem.core.graph_db import EventNode
+    from boxagent.infrastructure.memory.jev_mem.worker import Worker
+
+    class Encoder:
+        dimension = 4
+        model_identifier = "fixture:4"
+
+        def encode_document(self, text: str) -> Any:
+            assert "锡林河" in text
+            return np.asarray([[0., 1., 0., 0.]], dtype=np.float32)
+
+        def encode(self, text: str) -> Any:
+            return self.encode_document(text)
+
+    monkeypatch.setattr(trg_memory, "VectorEncoder", Mock(return_value=Encoder()))
+    worker = Worker(tmp_path, "mock", durable_remember=True)
+    graph, builder, vectors = (
+        worker.system.graph_db, worker.system.memory_builder, worker.system.vector_db,
+    )
+    rough = "我喜欢西林和"
+    clean = "我喜欢《锡林河》。"
+    node = EventNode(
+        node_id="turn", timestamp=datetime(2026, 12, 6, tzinfo=UTC),
+        content_narrative=rough, embedding_vector=[1., 0., 0., 0.],
+        attributes={"source": "automatic", "role": "user", "session_id": "session",
+                    "source_event_id": "evt", "keywords": ["staletoken"], "original_text": rough},
+    )
+    graph.add_node(node)
+    assert vectors.add_vector(node.node_id, np.array(node.embedding_vector), {"custom": "keep"})
+    builder.index_event(node.node_id, rough, node.attributes)
+    builder.node_index["staletoken"] = {node.node_id}
+    worker.save_remember_checkpoint()
+
+    request = {"operation": "remember", "observations": [{
+        "content": clean,
+        "metadata": {"source": "voice_explicit", "explicit": True, "source_event_ids": ["evt"],
+                     "entities": ["锡林河", "锡林河"]},
+    }]}
+    original_add = vectors.add_vector
+
+    def reject_new(vector_id: str, vector: Any, metadata: dict[str, Any]) -> bool:
+        if vector[1] == 1:
+            return False
+        return original_add(vector_id, vector, metadata)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vectors, "add_vector", reject_new)
+        with pytest.raises(RuntimeError, match="corrected memory vector"):
+            worker.handle(request)
+    assert node.content_narrative == rough
+    assert node.node_id in builder.node_index["staletoken"]
+    assert vectors.get_vector("turn").vector.tolist() == [1., 0., 0., 0.]
+
+    result = worker.handle(request)
+    assert result["deduplicated"] == 1 and result["created"] == []
+    assert list(graph.nodes) == ["turn"]
+    assert node.content_narrative == node.attributes["original_text"] == clean
+    assert node.attributes["raw_content"] == clean and node.attributes["raw_asr_text"] == rough
+    assert node.attributes["entities"] == ["锡林河"]
+    enricher = worker.system.trg_memory.keyword_enricher
+    assert node.attributes["keywords"] == enricher.extract_keywords(clean)
+    assert node.node_id not in builder.node_index.get("staletoken", ())
+    assert node.node_id in builder.node_index["锡林河"]
+    assert worker.system.query_engine.node_index is builder.node_index
+    assert node.embedding_vector == vectors.get_vector("turn").vector.tolist() == [0., 1., 0., 0.]
+    assert vectors.get_vector("turn").metadata["custom"] == "keep"
+    persisted = Worker(tmp_path, "mock").system.graph_db.nodes["turn"]
+    assert persisted.content_narrative == clean and persisted.attributes["raw_asr_text"] == rough
+
+
 @pytest.mark.parametrize("empty_graph", [False, True])
 def test_numpy_vector_store_reconciles_model_identity_at_equal_dimensions(
     tmp_path: Path, empty_graph: bool,

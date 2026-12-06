@@ -254,6 +254,12 @@ TOOLS = [
         },
     ),
     tool(
+        "curate_memory",
+        "根据明确的更正后台整理长期记忆与用户画像。accepted 表示已接收，整理仍在后台进行。",
+        {"instruction": {"type": "string", "description": "从当前音频确认的完整事实和更正要求。"}},
+        required=["instruction"],
+    ),
+    tool(
         "find_skill",
         "用户询问已有 Skill、准备创建 Skill 或希望从既有能力中寻找方案时调用。只搜索 BoxAgent "
         "当前已安装的安全 Skill。",
@@ -359,6 +365,9 @@ INSTRUCTIONS = (
     "<boxagent_memory_context> 是记忆预览。回答过去的偏好、约定或事件时先核对预览与用户的后续纠正。"
     "如果预览只有“这首歌”、likes this song 等模糊指代，或缺少具体人名、标题、时间或证据，"
     "主动调用 recall_memory 深查全图。以已核对的证据作答，遇到未经证实的语音转写同音误听时不要猜。"
+    "用户明确纠正旧记忆、偏好或名字时，或核实某条记忆有误而需要删除或更新时，"
+    "在同一个 response 中实际调用 curate_memory，传入从当前音频确认的完整事实和更正要求。"
+    "不要只口头答应。记忆整理走独立的后台队列，禁止为此调用 run_task。"
     "用户要求忘记时，先用 "
     "recall_memory 找到精确 ID；匹配不唯一时先确认，再调用 forget_memory。用户询问已有 Skill "
     "时调用 find_skill。用户要求创建、沉淀或优化 Skill 时，不要调用 run_task；先调用 "
@@ -1723,13 +1732,15 @@ class QwenRealtimeSession:
                 # Qwen for another response here can race with a later user
                 # turn, repeat stale task text, and even dispatch run_task a
                 # second time against no Product Interaction.
-                if name == "run_task" and result.get("status") in {"accepted", "queued"}:
+                status = result.get("status")
+                if (name == "run_task" and status in {"accepted", "queued"}
+                        or name == "curate_memory" and status == "accepted"):
                     self.trace(
                         "tool.followup_suppressed", call_id=call_id,
                         name=name, status=result.get("status"))
                     continue
                 origin: _ResponseOrigin = {"kind": "tool_result", "call_id": call_id}
-                if name in {"remember_memory", "recall_memory", "forget_memory"}:
+                if name in {"remember_memory", "recall_memory", "forget_memory", "curate_memory"}:
                     origin["memory_speech"] = True
                 if name == "lookup_lol_culture":
                     origin["culture_speech"] = True

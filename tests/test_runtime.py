@@ -450,6 +450,26 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unobserved["status"], "failed")
         self.assertIn("删除前必须先检索", unobserved["message"])
 
+    async def test_curate_memory_routes_sources_without_creating_a_desktop_task(self) -> None:
+        self.use_memory_backend(FakeMemory())
+        memory = AsyncMock(return_value={"status": "accepted", "job_id": "job"})
+        execution = AsyncMock()
+        self.runtime.memory.curate_memory = memory
+        self.runtime.execution_service.start = execution
+        interaction = SimpleNamespace(
+            session=SimpleNamespace(session_id="session"),
+            interaction_id="turn",
+            user_event=SimpleNamespace(event_id="event"),
+        )
+        outcome = await self.runtime.handle_tool(
+            "curate_memory", {"instruction": "歌名是锡林河"}, interaction=interaction,
+        )
+        assert outcome == {"status": "accepted", "job_id": "job"}
+        memory.assert_awaited_once_with(
+            "歌名是锡林河", session_id="session", interaction_id="turn", source_event_id="event",
+        )
+        execution.assert_not_awaited()
+
     async def test_dashboard_snapshot_and_confirmed_exact_delete_use_memory_service(self):
         memory = FakeMemory()
         self.use_memory_backend(memory)
@@ -555,6 +575,10 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
     def test_voice_exposes_explicit_memory_tools_and_deletion_guardrail(self):
         names = {item["function"]["name"] for item in TOOLS}
         self.assertTrue({"remember_memory", "recall_memory", "forget_memory"} <= names)
+        curate = next(
+            tool["function"] for tool in TOOLS if tool["function"]["name"] == "curate_memory"
+        )
+        self.assertEqual(curate["parameters"]["required"], ["instruction"])
         self.assertTrue({"find_skill", "prepare_skill", "install_skill_draft"} <= names)
         self.assertIn("只有用户明确说要记住", INSTRUCTIONS)
         self.assertIn("匹配不唯一时先确认", INSTRUCTIONS)
@@ -1048,6 +1072,23 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(voice.response_origins), [])
         self.assertIn("tool.followup_suppressed",
                       [event for event, _payload in traces])
+
+    async def test_accepted_curation_acks_without_requesting_another_response(self) -> None:
+        voice = QwenRealtimeSession(None, lambda *_args, **_kw: None)
+        voice.ws = FakeSocket()
+        await voice.results.put(("call", "curate_memory", {"status": "accepted", "job_id": "job"}))
+        delivery = asyncio.create_task(voice.deliver_results())
+        try:
+            async with asyncio.timeout(1):
+                while not voice.ws.sent:
+                    await asyncio.sleep(.001)
+            assert [json.loads(message)["type"] for message in voice.ws.sent] == [
+                "conversation.item.create",
+            ]
+            assert not voice.response_origins
+        finally:
+            delivery.cancel()
+            await asyncio.gather(delivery, return_exceptions=True)
 
     async def test_failed_background_task_still_gets_a_spoken_followup(self):
         voice = QwenRealtimeSession(None, lambda *_args, **_kw: None)

@@ -23,6 +23,8 @@ from boxagent.application.assistant import BoxAgentApplication, RuntimeResource
 from boxagent.application.context_checkpoint import ContextCheckpointCoordinator
 from boxagent.application.culture_learning import CultureLearningService
 from boxagent.application.lol_companion import LolCompanion
+from boxagent.application.memory_admission import AdmissionRecord
+from boxagent.application.memory_curator import CurationRecord
 from boxagent.application.skill_authoring import SkillAuthoringService
 from boxagent.bootstrap.memory import create_memory_module
 from boxagent.bootstrap.settings import Settings, load_settings, read_optional_setting
@@ -400,6 +402,20 @@ def create_application(
             "activation": activation,
         })
 
+    def publish_curation(record: CurationRecord) -> None:
+        publish({
+            "type": "memory.curation",
+            "occurred_at": record["updated_at"],
+            "curation": record,
+        })
+
+    def publish_admission(record: AdmissionRecord) -> None:
+        publish({
+            "type": "memory.admission",
+            "occurred_at": record["occurred_at"],
+            "admission": record,
+        })
+
     memory = create_memory_module(
         app_settings=app_settings,
         conversation_store=conversation_store,
@@ -409,6 +425,8 @@ def create_application(
         log=memory_log,
         backend_override=memory_backend,
         on_activation=publish_activation,
+        on_curation=publish_curation,
+        on_admission=publish_admission,
     )
     checkpoint_coordinator = ContextCheckpointCoordinator(
         conversation_store,

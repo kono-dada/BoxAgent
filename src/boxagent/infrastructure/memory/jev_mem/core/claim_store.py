@@ -605,16 +605,7 @@ class ClaimCardStore:
                 del claims[key]
                 removed["removed_claims"].append(key)
         if removed["removed_claims"]:
-            deleted = set(removed["removed_claims"])
-            for key, claim in claims.items():
-                if claim.supersedes in deleted or claim.superseded_by in deleted:
-                    claims[key] = replace(
-                        claim,
-                        supersedes=None if claim.supersedes in deleted else claim.supersedes,
-                        superseded_by=None
-                        if claim.superseded_by in deleted
-                        else claim.superseded_by,
-                    )
+            self._clear_missing_claim_links(claims)
         for key in sorted(self.source_to_cards.get(source_id, ())):
             card = cards[key]
             if scope is not None and card.scope != scope:
@@ -625,5 +616,27 @@ class ClaimCardStore:
             else:
                 del cards[key]
                 removed["removed_cards"].append(key)
+        self._update(claims, cards)
+        return removed
+
+
+    @staticmethod
+    def _clear_missing_claim_links(claims: dict[str, TemporalClaim]) -> None:
+        for key, claim in claims.items():
+            supersedes = claim.supersedes if claim.supersedes in claims else None
+            superseded_by = claim.superseded_by if claim.superseded_by in claims else None
+            if (supersedes, superseded_by) != (claim.supersedes, claim.superseded_by):
+                claims[key] = replace(claim, supersedes=supersedes, superseded_by=superseded_by)
+
+    def prune_unbacked(self, has_source: Callable[[str, str], bool]) -> ForgetResult:
+        claims = {key: claim for key, claim in self.claims.items()
+                  if any(has_source(claim.scope, source) for source in claim.source_ids)}
+        cards = {key: card for key, card in self.cards.items()
+                 if any(has_source(card.scope, source) for source in card.source_ids)}
+        removed: ForgetResult = {
+            "removed_claims": sorted(self.claims.keys() - claims.keys()),
+            "removed_cards": sorted(self.cards.keys() - cards.keys()),
+        }
+        self._clear_missing_claim_links(claims)
         self._update(claims, cards)
         return removed

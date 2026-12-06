@@ -10,7 +10,7 @@ Handles memory construction from conversation data, including:
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
@@ -19,7 +19,7 @@ from tqdm import tqdm
 
 from .entity_extraction import extract_entities
 from .trg_memory import TemporalResonanceGraphMemory, Link, LinkType
-from .graph_db import EventNode, SessionNode, NodeType, LinkSubType
+from .graph_db import EpisodeNode, EventNode, SessionNode, NodeType, LinkSubType
 from .episode_segmenter import EpisodeSegmenter, Episode
 from .temporal_parser import TemporalParser
 
@@ -32,6 +32,35 @@ class MemoryWriteUnavailable(RuntimeError):
 
 class MemoryAdmissionUnavailable(MemoryWriteUnavailable):
     """An automatic observation must wait for a successful admission decision."""
+
+
+_ADMISSION_SIGNALS = (
+    "recallable_evidence", "one_off_request", "current_only", "redundancy", "factual_evidence",
+)
+
+
+def _admission_reason(
+    admission_data: Mapping[str, object] | None, *, explicit: bool, admitted: bool,
+) -> str:
+    if explicit:
+        return "explicit"
+    if admitted:
+        return "admitted"
+    signals = _admission_signals(admission_data)
+    if signals.get("redundancy", 0) >= 0.80:
+        return "duplicate"
+    if signals.get("current_only", 0) >= 0.75:
+        return "current_only"
+    if signals.get("one_off_request", 0) >= 0.75 and signals.get("factual_evidence", 0) < 0.80:
+        return "one_off_request"
+    return "low_score"
+
+
+def _admission_signals(data: Mapping[str, object] | None) -> dict[str, float]:
+    return {
+        key: float(value) for key in _ADMISSION_SIGNALS
+        if isinstance(value := (data or {}).get(key), (int, float))
+    }
 
 
 class MemoryBuilder:
@@ -75,6 +104,7 @@ class MemoryBuilder:
         self.jev_config = jev_config or JevMemConfig()
         self.jev = jev_client or JevClient(self.jev_config)
         self.write_policy = WritePolicy(self.jev, self.jev_config)
+        self.last_decision: dict[str, object] | None = None
         self._jev_writes = 0
         self._consolidating = False
         if use_episodes and self.jev_config.write_enabled:
@@ -139,20 +169,30 @@ class MemoryBuilder:
         import numpy as np
         from .jev_mem_policies import find_candidates
 
+        self.last_decision = None
         if not isinstance(interaction, str) or not interaction.strip():
             raise ValueError("interaction must be non-empty text")
         metadata = dict(metadata or {})
         explicit = bool(metadata.get("explicit"))
         if not self.jev_config.write_enabled:
-            return self._build_magma(interaction, timestamp, metadata)
+            node = self._build_magma(interaction, timestamp, metadata)
+            self._record_admission(metadata, memory_id=node.node_id if node is not None else "",
+                                   score=None, admission_data=None, reason="write_disabled")
+            return node
         admission_data = score = None
         if self.jev_config.admission_enabled and not explicit:
-            duplicate = any(n.attributes.get("raw_content") == interaction for n in self.trg.graph_db.nodes.values())
             from itertools import islice
             from .jev_mem_policies import node_state
-            recent = [node_state(self.trg.graph_db.get_node(key)) for key in
-                      islice(reversed(self.trg.graph_db.nodes), self.jev_config.candidate_top_k)
-                      if self.trg.graph_db.get_node(key).node_type == NodeType.EVENT]
+
+            nodes = self.trg.graph_db.nodes.values()
+            other_sources = ("automatic_assistant", "task_result")
+            # A user's own confirmation still counts when it echoes an earlier reply.
+            duplicate = any(node.attributes.get("raw_content") == interaction
+                            and node.attributes.get("source") not in other_sources for node in nodes)
+            recent_nodes = (node for node in reversed(nodes)
+                            if node.attributes.get("source") not in other_sources)
+            recent = [node_state(node) for node in islice(recent_nodes, self.jev_config.candidate_top_k)
+                      if node.node_type == NodeType.EVENT]
             assessment = self.write_policy.assess_observation(interaction, duplicate, recent)
             if assessment is None:
                 self.jev.audit.emit("memory_admission_unavailable",
@@ -165,6 +205,8 @@ class MemoryBuilder:
                 self.jev.audit.emit("memory_rejected", admission=admission_data,
                                     admission_score=score,
                                     source_event_id=metadata.get("source_event_id"))
+                self._record_admission(metadata, memory_id="", score=score,
+                                       admission_data=admission_data)
                 return None
         else:
             memory_type = self.write_policy.memory_type(interaction)
@@ -214,7 +256,113 @@ class MemoryBuilder:
                             admission_enabled=self.jev_config.admission_enabled,
                             memory_type=asdict(memory_type), admission_score=score,
                             temporal_controller="magma", relations_created=dict(relation_counts))
+        self._record_admission(metadata, memory_id=node.node_id, score=score,
+                               admission_data=admission_data)
         return node
+
+    def observe_assistant_message(
+        self, content: str, user_text: str, timestamp: datetime, metadata: dict[str, object],
+    ) -> EventNode | None:
+        from dataclasses import asdict
+
+        from .jev_mem_policies import assistant_local_rejection
+
+        reason = assistant_local_rejection(content, user_text)
+        score = None
+        signals: dict[str, float] = {}
+        if not reason:
+            assessment = self.write_policy.assess_assistant(content, user_text)
+            if assessment is None:
+                raise MemoryAdmissionUnavailable("助手回复准入暂不可用，未写入记忆")
+            reason, score, signals = assessment.reason, assessment.score, asdict(assessment)
+        node = None
+        if reason == "assistant_admitted":
+            node = EventNode(timestamp=timestamp, content_narrative=content, attributes={
+                **metadata, "source": "automatic_assistant", "role": "assistant", "speaker": "assistant",
+                "raw_content": content, "original_text": content,
+                "jev_mem": {"admission_score": score, "admission": signals},
+            })
+            self._store_local_node(node, content)
+        self.last_decision = {
+            "status": "admitted" if node else "rejected", "memory_id": node.node_id if node else "",
+            "source_event_id": metadata["source_event_id"], "score": score, "reason": reason,
+            "signals": signals,
+        }
+        return node
+
+    def record_task_result(
+        self, *, task_id: str, session_id: str, interaction_id: str, summary: str,
+        timestamp: datetime, source_event_id: str,
+    ) -> EpisodeNode:
+        saved = self.trg.graph_db.get_node(source_event_id)
+        if saved is not None:
+            if not isinstance(saved, EpisodeNode) or saved.attributes.get("task_id") != task_id:
+                raise ValueError("Task memory ID collision")
+            return saved
+        origin = next((row for row in reversed(self.trg.graph_db.nodes.values())
+                       if isinstance(row, EventNode) and row.node_type == NodeType.EVENT
+                       and row.attributes.get("session_id") == session_id
+                       and row.attributes.get("interaction_id") == interaction_id
+                       and row.attributes.get("source_episode_status") != "pending"
+                       and row.attributes.get("source") not in
+                           {"automatic_assistant", "task_result", "visual_memory"}
+                       and row.attributes.get("role", "user") == "user"), None)
+        event_ids = [origin.node_id] if origin is not None else []
+        node = EpisodeNode(
+            node_id=source_event_id, title=" ".join(summary.split())[:72], summary=summary,
+            start_timestamp=timestamp, end_timestamp=timestamp, event_node_ids=event_ids,
+            event_count=len(event_ids), boundary_reason="task_result",
+            attributes={"source": "task_result", "role": "assistant", "speaker": "assistant",
+                        "task_id": task_id, "session_id": session_id, "interaction_id": interaction_id,
+                        "source_event_id": source_event_id, "status": "completed"},
+        )
+        links = [Link(source_node_id=node.node_id, target_node_id=identity, link_type=LinkType.CAUSAL,
+                      properties={"sub_type": LinkSubType.RESULT_OF.value}) for identity in event_ids]
+        self._store_local_node(node, summary, links)
+        return node
+
+    def _store_local_node(
+        self, node: EpisodeNode | EventNode, content: str, links: list[Link] | None = None,
+    ) -> None:
+        import numpy as np
+
+        from .session_consolidation import remove_indexed_node
+
+        node.attributes["keywords"] = self.trg.keyword_enricher.extract_keywords(content)
+        node.attributes["entities"] = self._simple_entity_extraction(content, speaker="assistant")
+        encoder = self.trg.encoder
+        enriched = self.trg.keyword_enricher.enrich_content(content, metadata=node.attributes)
+        vector = np.asarray(getattr(encoder, "encode_document", encoder.encode)(enriched)).reshape(-1)
+        node.embedding_vector = vector.tolist()
+        if not self.trg.vector_db.add_vector(node.node_id, vector, metadata={
+            "keywords": node.attributes["keywords"], "entities": node.attributes["entities"],
+        }):
+            raise ValueError("Vector insertion failed")
+        try:
+            self.trg.graph_db.add_node(node)
+            for link in links or ():
+                self.trg.graph_db.add_link(link)
+            self.index_event(node.node_id, content, node.attributes)
+        except Exception:
+            self.trg.graph_db.delete_node(node.node_id)
+            self.trg.vector_db.delete_vector(node.node_id)
+            remove_indexed_node(self.node_index, node.node_id)
+            raise
+
+    def _record_admission(
+        self, metadata: Mapping[str, object], *, memory_id: str, score: float | None,
+        admission_data: Mapping[str, object] | None, reason: str = "",
+    ) -> None:
+        self.last_decision = {
+            "status": "admitted" if memory_id else "rejected",
+            "memory_id": memory_id,
+            "source_event_id": str(metadata.get("source_event_id") or ""),
+            "score": score,
+            "reason": reason or _admission_reason(
+                admission_data, explicit=bool(metadata.get("explicit")), admitted=bool(memory_id),
+            ),
+            "signals": _admission_signals(admission_data),
+        }
 
     def _store_jev_node(self, node, relations):
         """Commit a single node and its views; undo partial insertion on failure."""
