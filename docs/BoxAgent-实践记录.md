@@ -3170,3 +3170,9 @@ Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口�
 在同一场 3840 × 2160 独占全屏 LoL 对局中持续采样 240 秒，记录 16 次总结、241 个系统样本和 229 个有效 Metal 秒级区间。将至少半个区间与截图到摘要返回重叠的 32 段判为总结期间，174 段完全不重叠，另 23 段部分重叠未用于分组。最长屏上呈现间隔超过 25 ms 的段数为 24/32、8/174，16 轮中有 13 轮出现长帧。仅保留完全落入总结窗口的样本仍为 20/23。同局帧率按每段的帧数除以时长汇总，为 53.7 FPS 和 64.3 FPS。最长呈现间隔为 174.49 和 82.72 ms。
 
 前一局同为 4K 的 46 个无推理秒级区间，Metal 汇总约 72.3 FPS，11 段超过 25 ms，最长 117.85 ms。两局场景和悬浮球状态不同。本轮的总结区间包括截图、预处理和推理，定位出长帧集中出现的阶段，后续仍需拆分各阶段或同场景切换以区分各自开销。 [对齐数据](../experiments/performance/2026-12-07-lol-live-capture/metal-vision-comparison.json) · [帧时间图](../experiments/performance/2026-12-07-lol-live-capture/lol-vision-frame-pacing.png)
+
+### 2026-12-07 · Dev 自动发现 Codex App Server
+
+从普通入口重启时，临时提供的 Codex 路径未继承。PATH 指向 ChatGPT 的内层可执行文件，而配对的工具宿主位于 ChatGPT.app 的启动器目录。共享的运行时解析器新增 macOS 应用目录候选，保留显式配置、本地固定版本、插件和 PATH 的优先顺序。桌面启动将发现的成对运行时传入 Electron 和 Python 服务，缺少配对时仍可启动桌宠。 [桌面启动](../src/boxagent/bootstrap/electron_launch.py) · [配对解析](../src/boxagent/infrastructure/runtimes/codex/app_server.py)
+
+移除环境覆盖后，本机自动发现 ChatGPT.app 自带启动器和工具宿主，并通过 App Server 初始化握手。Ruff、mypy、Pyright 和启动回归通过，pytest 895 项通过、45 项跳过、152 个子测试通过。

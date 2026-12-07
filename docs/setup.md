@@ -186,7 +186,10 @@ Mac 菜单栏的 BoxAgent 图标直接提供语音和陪玩操作，也可用 `�
 1. `BOXAGENT_CODEX_BIN` 显式指定的 `codex`；
 2. 项目内 `.runtime/codex-0.153.0/codex`；
 3. `${CODEX_HOME:-$HOME/.codex}/plugins/.plugin-appserver/codex-cli/bin/codex`；
-4. `PATH` 中的 `codex`（仅当同目录存在 `codex-code-mode-host` 时使用）。
+4. `PATH` 中的 `codex`；
+5. macOS 系统或用户「应用程序」文件夹中的 ChatGPT.app 自带的 App Server。
+
+`make dev` 和双击 `启动桌宠.command` 都会把找到的配对运行时传给桌面引擎。机器上已有完整的一套时，平时可以直接启动。只有使用特殊安装位置时才需要显式配置路径。
 
 如果需要准备项目内的固定版本，可按以下方式操作：
 

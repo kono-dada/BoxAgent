@@ -11,8 +11,10 @@ from boxagent.bootstrap.settings import load_settings
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
 @pytest.mark.parametrize("dev", [False, True])
+@pytest.mark.parametrize("codex_available", [False, True])
 def test_launch_passes_runtime_and_arguments_without_shell(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, dev: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, dev: bool,
+    codex_available: bool,
 ) -> None:
     monkeypatch.setattr("boxagent.bootstrap.electron_launch.sys.platform", platform)
     panel = tmp_path / "web/panel"
@@ -36,6 +38,15 @@ def test_launch_passes_runtime_and_arguments_without_shell(
         for name in ("index", "pet", "companion"):
             (panel / f"dist/{name}.html").write_text("fixture")
     settings = replace(load_settings(), root=tmp_path, data_dir=tmp_path / "data")
+    codex = tmp_path / "runtime with spaces" / "codex"
+    def detect(root: Path) -> Path:
+        assert root == tmp_path
+        if not codex_available:
+            raise RuntimeError("runtime unavailable")
+        return codex
+
+    monkeypatch.delenv("BOXAGENT_CODEX_BIN", raising=False)
+    monkeypatch.setattr("boxagent.bootstrap.electron_launch.resolve_codex_runtime", detect)
     from subprocess import CompletedProcess
     monkeypatch.setattr("boxagent.bootstrap.electron_launch.subprocess.run",
                         lambda *args, **kwargs: CompletedProcess(args, 0, str(executable)))
@@ -57,7 +68,16 @@ def test_launch_passes_runtime_and_arguments_without_shell(
         env = launch.call_args.kwargs["env"]
     assert json.loads(env["BOXAGENT_DESKTOP_ARGS"]) == ["--pet", "a path with spaces"]
     assert env["BOXAGENT_DATA_DIR"] == str(settings.data_dir)
+    assert env.get("BOXAGENT_CODEX_BIN") == (str(codex) if codex_available else None)
     assert env.get("VITE_DEV_SERVER_URL") == (dev_url if dev else None)
+
+    provided = tmp_path / "custom runtime" / "codex"
+    monkeypatch.setenv("BOXAGENT_CODEX_BIN", str(provided))
+    assert run_electron(settings, []) == 0
+    if platform == "darwin":
+        assert mac_launch.call_args.args[2]["BOXAGENT_CODEX_BIN"] == str(provided)
+    else:
+        assert launch.call_args.kwargs["env"]["BOXAGENT_CODEX_BIN"] == str(provided)
 
 
 

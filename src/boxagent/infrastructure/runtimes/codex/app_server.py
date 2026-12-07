@@ -53,6 +53,12 @@ def resolve_codex_runtime(workspace: str | Path = PROJECT_ROOT) -> Path:
     ])
     if executable := shutil.which("codex"):
         candidates.append(Path(executable))
+    if sys.platform == "darwin":
+        launcher = Path("ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+        candidates.extend([
+            Path("/Applications") / launcher,
+            Path.home() / "Applications" / launcher,
+        ])
     for candidate in candidates:
         candidate = candidate.resolve()
         if (

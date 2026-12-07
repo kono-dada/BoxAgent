@@ -1249,6 +1249,31 @@ class CodexSessionTests(unittest.IsolatedAsyncioTestCase):
             ):
                 self.assertEqual(resolve_codex_runtime(root), complete.resolve())
 
+    @unittest.skipIf(os.name == "nt", "macOS ChatGPT app layout")
+    def test_runtime_resolver_finds_chatgpt_launcher_with_its_host(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            bin_dir = root / "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin"
+            bin_dir.mkdir(parents=True)
+            launcher = bin_dir / "codex"
+            launcher.touch()
+            launcher.with_name("codex-code-mode-host").touch()
+            incomplete = root / "codex-on-path"
+            incomplete.touch()
+            with (
+                patch.dict("os.environ", {"CODEX_HOME": str(root)}, clear=True),
+                patch("boxagent.infrastructure.runtimes.codex.app_server.sys.platform", "darwin"),
+                patch("boxagent.infrastructure.runtimes.codex.app_server.Path.home",
+                      return_value=root),
+                patch("boxagent.infrastructure.runtimes.codex.app_server.shutil.which",
+                      return_value=str(incomplete)),
+                patch.object(Path, "is_file", autospec=True, side_effect=(
+                    lambda candidate: candidate in {incomplete, launcher,
+                                                    launcher.with_name("codex-code-mode-host")}
+                )),
+            ):
+                self.assertEqual(resolve_codex_runtime(root), launcher.resolve())
+
 
 class CodexRuntimeHostTests(unittest.IsolatedAsyncioTestCase):
     async def test_sequential_tasks_share_process_and_thread_owner(self):
