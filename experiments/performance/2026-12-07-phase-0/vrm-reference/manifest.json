@@ -1,0 +1,113 @@
+{
+  "electron": "38.8.6",
+  "poses": {
+    "idle": {
+      "size": {
+        "width": 236,
+        "height": 284
+      },
+      "height": 182,
+      "lighting": {
+        "fill": {
+          "ground": 2829099,
+          "intensity": 2.1,
+          "sky": 13621503
+        },
+        "key": {
+          "color": 16777215,
+          "intensity": 2.4,
+          "position": [
+            2.5,
+            4.5,
+            4
+          ]
+        },
+        "shadow": {
+          "bias": -0.00008,
+          "bottom": -1.2,
+          "far": 8,
+          "left": -1.8,
+          "mapSize": 1024,
+          "near": 0.1,
+          "normalBias": 0.025,
+          "right": 1.8,
+          "top": 2.2
+        }
+      },
+      "scale": 2,
+      "width": 252
+    },
+    "speaking": {
+      "size": {
+        "width": 236,
+        "height": 284
+      },
+      "height": 182,
+      "lighting": {
+        "fill": {
+          "ground": 2829099,
+          "intensity": 2.1,
+          "sky": 13621503
+        },
+        "key": {
+          "color": 16777215,
+          "intensity": 2.4,
+          "position": [
+            2.5,
+            4.5,
+            4
+          ]
+        },
+        "shadow": {
+          "bias": -0.00008,
+          "bottom": -1.2,
+          "far": 8,
+          "left": -1.8,
+          "mapSize": 1024,
+          "near": 0.1,
+          "normalBias": 0.025,
+          "right": 1.8,
+          "top": 2.2
+        }
+      },
+      "scale": 2,
+      "width": 252
+    },
+    "greeting": {
+      "size": {
+        "width": 320,
+        "height": 291
+      },
+      "height": 182,
+      "lighting": {
+        "fill": {
+          "ground": 2829099,
+          "intensity": 2.1,
+          "sky": 13621503
+        },
+        "key": {
+          "color": 16777215,
+          "intensity": 2.4,
+          "position": [
+            2.5,
+            4.5,
+            4
+          ]
+        },
+        "shadow": {
+          "bias": -0.00008,
+          "bottom": -1.2,
+          "far": 8,
+          "left": -1.8,
+          "mapSize": 1024,
+          "near": 0.1,
+          "normalBias": 0.025,
+          "right": 1.8,
+          "top": 2.2
+        }
+      },
+      "scale": 2,
+      "width": 252
+    }
+  }
+}

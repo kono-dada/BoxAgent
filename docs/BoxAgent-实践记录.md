@@ -3176,3 +3176,9 @@ Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口�
 从普通入口重启时，临时提供的 Codex 路径未继承。PATH 指向 ChatGPT 的内层可执行文件，而配对的工具宿主位于 ChatGPT.app 的启动器目录。共享的运行时解析器新增 macOS 应用目录候选，保留显式配置、本地固定版本、插件和 PATH 的优先顺序。桌面启动将发现的成对运行时传入 Electron 和 Python 服务，缺少配对时仍可启动桌宠。 [桌面启动](../src/boxagent/bootstrap/electron_launch.py) · [配对解析](../src/boxagent/infrastructure/runtimes/codex/app_server.py)
 
 移除环境覆盖后，本机自动发现 ChatGPT.app 自带启动器和工具宿主，并通过 App Server 初始化握手。Ruff、mypy、Pyright 和启动回归通过，pytest 895 项通过、45 项跳过、152 个子测试通过。
+
+### 2026-12-07 · 性能优化 Phase 0 采集与视觉参考
+
+把 S1/S2/S3 场景与逐项提交门禁写入计划。现有 macOS 采样脚本支持标准场景元数据，并从 `proc_pid_rusage` 记录 Footprint、写入和唤醒计数。120 秒采样演练记录 121 个采样点，整树 RSS 与 Footprint 中位数为 491.594 和 3092.722 MiB，分别按内核 RSS 和进程 Footprint 汇总。本机接电，双屏，语音/总结关闭；检测到输入活动，且非交互 sudo 无权采集功耗。演练用于验证采集链路。S1/S2 正式基线和 S3 训练局复测待采。[计划](plans/performance-optimization-plan.md) · [原始采样与口径](../experiments/performance/2026-12-07-phase-0/measurements.json)
+
+隔离 Electron 用主屏原生 2× 与 1024 阴影贴图采集待机、说话和招呼。独立启动两次，三种姿态的角色与阴影 RGBA 像素差异均为 0，并检查舞台边缘。原生点击测试在角色所在屏幕放置控制台，等待 WindowServer 报告控制台比角色窗口更高。标准桌面冒烟、原生层级与气泡锚点均通过。Ruff、严格 mypy 和 Pyright 通过。工作树 pytest 899 项通过、45 项跳过、152 个子测试通过，面板和 VRM 均构建成功，分别通过 206 和 45 项测试。

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
@@ -16,9 +17,10 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
 from statistics import median
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 ROOT = Path(__file__).resolve().parents[2]
 EVENT_LIMIT = 1 << 20
@@ -70,12 +72,60 @@ WORKER_NAMES = {
 }
 
 
+class ProcessUsage(TypedDict):
+    footprint_bytes: int
+    disk_written_bytes: int
+    interrupt_wakeups: int
+    package_idle_wakeups: int
+    start_id: int
+
+
 class ProcessSample(TypedDict):
     pid: int
     ppid: int
     role: str
     rss_kib: int
     cpu_pct: float | None
+    usage: NotRequired[ProcessUsage]
+
+
+class RUsageV2(ctypes.Structure):
+    """Struct rusage_info_v2 from the macOS SDK sys/resource.h."""
+
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64)
+        for name in (
+            "user_time", "system_time", "package_idle_wakeups", "interrupt_wakeups",
+            "pageins", "wired_size", "resident_size", "footprint_bytes", "start_id",
+            "exit_abstime", "child_user_time", "child_system_time", "child_package_idle_wakeups",
+            "child_interrupt_wakeups", "child_pageins", "child_elapsed_abstime", "disk_read_bytes",
+            "disk_written_bytes",
+        )
+    ]
+
+    footprint_bytes: int
+    disk_written_bytes: int
+    interrupt_wakeups: int
+    package_idle_wakeups: int
+    start_id: int
+
+
+class MacUsage:
+    def __init__(self) -> None:
+        self.read = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
+        self.read.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        self.read.restype = ctypes.c_int
+
+    def sample(self, pid: int) -> ProcessUsage | None:
+        usage = RUsageV2()
+        if self.read(pid, 2, ctypes.byref(usage)) != 0:
+            return None
+        return {
+            "footprint_bytes": usage.footprint_bytes,
+            "disk_written_bytes": usage.disk_written_bytes,
+            "interrupt_wakeups": usage.interrupt_wakeups,
+            "package_idle_wakeups": usage.package_idle_wakeups, "start_id": usage.start_id,
+        }
 
 
 class MetricEvent(TypedDict):
@@ -378,6 +428,7 @@ class Sample:
     log_rows: int
     log_clipped: bool
     capture_ms: float
+    input_idle_seconds: float | None = None
 
     def payload(self) -> dict[str, object]:
         return {
@@ -390,6 +441,7 @@ class Sample:
             "log_rows": self.log_rows,
             "log_clipped": self.log_clipped,
             "capture_ms": self.capture_ms,
+            "input_idle_seconds": self.input_idle_seconds,
         }
 
 
@@ -454,11 +506,14 @@ def collect(
     *,
     powermetrics: bool,
     event_log: Path | None = None,
+    scene: str | None = None,
 ) -> dict[str, object]:
     rows: list[Sample] = []
     previous: dict[int, Process] = {}
     events = EventTail(event_log or data_dir / "logs/events.jsonl")
     state_before = engine_state(data_dir)
+    usage = MacUsage() if scene else None
+    quartz = import_module("Quartz") if scene else None
     power: subprocess.Popen[bytes] | None = None
     power_code = None
     interrupted = False
@@ -506,6 +561,16 @@ def collect(
                     )
                     processes = process_sample(current, previous, now - last_process_poll)
                     previous, last_process_poll = current, now
+                    if usage is not None:
+                        for process in processes:
+                            if (counters := usage.sample(process["pid"])) is not None:
+                                process["usage"] = counters
+                    idle = (
+                        float(quartz.CGEventSourceSecondsSinceLastEventType(
+                            quartz.kCGEventSourceStateCombinedSessionState,
+                            quartz.kCGAnyInputEventType,
+                        )) if quartz is not None else None
+                    )
                     memory, gpu = memory_sample(), gpu_sample()
                     metric_events, log_rows, clipped = events.read()
                     row = Sample(
@@ -518,6 +583,7 @@ def collect(
                         log_rows,
                         clipped,
                         round((time.monotonic() - now) * 1000, 2),
+                        idle,
                     )
                     rows.append(row)
                     timeline.write(json.dumps(row.payload(), ensure_ascii=False) + "\n")
@@ -537,7 +603,7 @@ def collect(
                 except subprocess.TimeoutExpired:
                     power.terminate()
                     power_code = power.wait(timeout=3)
-    return {
+    result = {
         "started_at_unix": start_wall,
         "engine_before": state_before,
         "engine_after": engine_state(data_dir),
@@ -546,12 +612,100 @@ def collect(
         "powermetrics_exit_code": power_code,
         **summarize(rows),
     }
+    if scene:
+        result.update(benchmark_summary(rows, power_path if powermetrics else None))
+    return result
+
+
+def display_modes() -> list[dict[str, int]]:
+    quartz = import_module("Quartz")
+    status, displays, _count = quartz.CGGetActiveDisplayList(16, None, None)
+    if status != quartz.kCGErrorSuccess:
+        return []
+    return [
+        {"width_px": int(quartz.CGDisplayModeGetPixelWidth(mode)),
+         "height_px": int(quartz.CGDisplayModeGetPixelHeight(mode)),
+         "width_points": int(quartz.CGDisplayModeGetWidth(mode)),
+         "height_points": int(quartz.CGDisplayModeGetHeight(mode))}
+        for display in displays if (mode := quartz.CGDisplayCopyDisplayMode(display)) is not None
+    ]
+
+
+def process_resources(rows: list[Sample]) -> dict[str, dict[str, float]]:
+    by_role: dict[str, dict[str, list[float]]] = {}
+    previous: dict[int, tuple[float, ProcessUsage]] = {}
+    for row in rows:
+        grouped: dict[str, Counter[str]] = {}
+        tree_coverage = True
+        tree_has_members = False
+        current: dict[int, tuple[float, ProcessUsage]] = {}
+        for process in row.processes:
+            metrics = {"rss_mib": process["rss_kib"] / 1024}
+            if process["cpu_pct"] is not None:
+                metrics["cpu_pct"] = process["cpu_pct"]
+            if (usage := process.get("usage")) is not None:
+                metrics["footprint_mib"] = usage["footprint_bytes"] / 2**20
+                current[process["pid"]] = row.elapsed_seconds, usage
+                prior = previous.get(process["pid"])
+                if prior is not None and prior[1]["start_id"] == usage["start_id"]:
+                    elapsed = row.elapsed_seconds - prior[0]
+                    if elapsed > 0:
+                        for metric in ("disk_written_bytes", "interrupt_wakeups",
+                                       "package_idle_wakeups"):
+                            if usage[metric] >= prior[1][metric]:
+                                metrics[f"{metric}_per_sec"] = (
+                                    usage[metric] - prior[1][metric]
+                                ) / elapsed
+            role = process["role"]
+            grouped.setdefault(role, Counter()).update(metrics)
+            if role not in {"windowserver", "lol_game", "riot_client"}:
+                tree_has_members = True
+                tree_coverage &= usage is not None
+                grouped.setdefault("boxagent_tree", Counter()).update(metrics)
+        previous = current
+        if tree_has_members and not tree_coverage:
+            grouped["boxagent_tree"].pop("footprint_mib", None)
+        for role, totals in grouped.items():
+            samples = by_role.setdefault(role, {})
+            for name, value in totals.items():
+                samples.setdefault(name, []).append(value)
+    return {
+        role: {name: round(median(values), 3) for name, values in metrics.items()}
+        for role, metrics in by_role.items()
+    }
+
+
+def benchmark_summary(rows: list[Sample], power_path: Path | None) -> dict[str, object]:
+    power = power_path.read_text(errors="replace") if power_path is not None else ""
+    power_mw = {}
+    for component in ("CPU", "GPU"):
+        values = [
+            float(match) for match in re.findall(rf"^{component} Power:\s+(\d+(?:\.\d+)?)\s+mW",
+                                                  power, re.MULTILINE)
+        ]
+        power_mw[component] = {"samples": len(values), "median": median(values) if values else None}
+    return {
+        "input_activity_detected": any(
+            row.input_idle_seconds is not None
+            and row.input_idle_seconds + .05 < row.elapsed_seconds
+            for row in rows
+        ),
+        "input_samples": sum(row.input_idle_seconds is not None for row in rows),
+        "resource_process_samples": sum("usage" in p for row in rows for p in row.processes),
+        "identified_process_samples": sum(len(row.processes) for row in rows),
+        "live_lol_process_samples": sum(
+            any(p["role"] == "lol_game" for p in row.processes) for row in rows
+        ),
+        "process_resource_medians": process_resources(rows),
+        "system_power_mw": power_mw,
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label", help="short label for this condition, e.g. game-only")
-    parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--seconds", type=int, help="defaults to 180 with --scene, otherwise 60")
+    parser.add_argument("--scene", choices=("S1", "S2", "S3"), help="record benchmark metadata")
     parser.add_argument("--delay", type=int, default=10, help="seconds before sampling")
     parser.add_argument("--interval", type=float, default=1)
     parser.add_argument("--powermetrics", action="store_true", help="use already authorized sudo")
@@ -567,6 +721,8 @@ def main() -> None:
     )
     parser.add_argument("--event-log", type=Path, help="override the Engine events.jsonl path")
     args = parser.parse_args()
+    if args.seconds is None:
+        args.seconds = 180 if args.scene else 60
     if sys.platform != "darwin":
         parser.error("This sampler requires macOS")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}", args.label):
@@ -580,6 +736,10 @@ def main() -> None:
     print(f"{args.label}: recording {args.seconds}s, starting in {args.delay}s", flush=True)
     print(f"Output: {destination}", flush=True)
     time.sleep(args.delay)
+    displays = display_modes() if args.scene else []
+    power_source = (
+        output("/usr/bin/pmset", "-g", "batt").decode().splitlines() if args.scene else []
+    )
     summary = collect(
         destination,
         args.data_dir.expanduser(),
@@ -587,7 +747,22 @@ def main() -> None:
         args.interval,
         powermetrics=args.powermetrics,
         event_log=args.event_log.expanduser() if args.event_log else None,
+        scene=args.scene,
     )
+    if args.scene:
+        summary.update({
+            "scene": args.scene,
+            "power_source": power_source[0] if power_source else None,
+            "power_source_after": next(iter(
+                output("/usr/bin/pmset", "-g", "batt").decode().splitlines()
+            ), None),
+            "displays_before": displays, "displays_after": display_modes(),
+            "standard_duration": 120 <= args.seconds <= 180,
+            "runtime_paths_changed": output(
+                "/usr/bin/git", "-C", str(ROOT), "ls-files", "-m", "-o", "--exclude-standard",
+                "--", "src", "web/panel/desktop", "web/vrm",
+            ).decode().splitlines(),
+        })
     revision = output("/usr/bin/git", "-C", str(ROOT), "rev-parse", "--short", "HEAD")
     summary.update(
         {
