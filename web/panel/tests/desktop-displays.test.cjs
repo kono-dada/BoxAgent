@@ -134,7 +134,11 @@ test('only the game dock rises above the active LoL fullscreen layer', async t =
   let observed = { game: 'lol', bounds: { x: 0, y: 0, width: 1440, height: 900 }, shield_offset: 2147482629 };
   host.service.request = (method, params) => method === 'desktop_foreground_game'
     ? Promise.resolve(observed) : request(method, params);
-  host.stateChanged({ lol_companion_enabled: true }, { type: 'lol.companion' });
+  host.stateChanged({ lol_companion_enabled: true, lol_companion_status: 'waiting' },
+    { type: 'lol.companion' });
+  assert.equal(host.gameDisplayTimer, undefined);
+  assert.equal(host.gameDock, undefined);
+  host.stateChanged({ lol_companion_status: 'voice_waiting' }, { type: 'lol.companion' });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.gameDock.topLevel, [true, 'screen-saver', 2147482629]);
   assert.deepEqual(host.bubble.topLevel, [true, 'floating', 2]);
@@ -143,6 +147,8 @@ test('only the game dock rises above the active LoL fullscreen layer', async t =
   await host.refreshGameDisplay();
   assert(!host.gameDock.isVisible());
   assert.deepEqual(host.gameDock.topLevel, [true, 'floating', 2]);
+  host.stateChanged({ lol_companion_status: 'waiting' }, { type: 'lol.companion' });
+  assert.equal(host.gameDisplayTimer, undefined);
 });
 
 test('stationary pointer and audio levels do not repeatedly resend avatar state', async t => {

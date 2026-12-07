@@ -1202,14 +1202,18 @@ class DesktopHost {
   }
   syncGameTracking() {
     const game = this.companionGame();
-    if (game === this.trackedGame) return;
-    this.trackedGame = game;
+    const status = this.state.lol_companion_status;
+    const tracked = game === 'lol' && status && status !== 'active' && status !== 'voice_waiting'
+      ? undefined : game;
+    if (tracked === this.trackedGame) return;
+    this.trackedGame = tracked;
     clearInterval(this.gameDisplayTimer);
+    this.gameDisplayTimer = undefined;
     this.gameDockOpen = false;
     this.gameDisplay = undefined;
     this.gameShieldOffset = undefined;
     this.updateGameDock();
-    if (game) {
+    if (tracked) {
       this.gameDisplayTimer = setInterval(() => void this.refreshGameDisplay(), 900);
       this.gameDisplayTimer.unref?.();
       void this.refreshGameDisplay();
@@ -1217,12 +1221,13 @@ class DesktopHost {
     this.sendDesktop();
   }
   async refreshGameDisplay() {
-    const game = this.companionGame();
-    if (!game || this.checkingGame || this.closed) return;
+    const game = this.trackedGame;
+    const tracking = this.gameDisplayTimer;
+    if (!game || !tracking || this.checkingGame || this.closed) return;
     this.checkingGame = true;
     try {
       const observed = await this.service.request('desktop_foreground_game');
-      if (this.closed || game !== this.companionGame()) return;
+      if (this.closed || tracking !== this.gameDisplayTimer) return;
       let display;
       if (observed?.game === game) {
         const bounds = observed.bounds;
@@ -1235,7 +1240,7 @@ class DesktopHost {
       this.gameDisplay = display;
       this.updateGameDock();
     } catch (error) {
-      if (!this.closed && this.gameDisplay) {
+      if (!this.closed && tracking === this.gameDisplayTimer && this.gameDisplay) {
         this.gameDisplay = undefined;
         this.gameShieldOffset = undefined;
         this.updateGameDock();

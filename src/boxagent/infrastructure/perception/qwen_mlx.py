@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TextIO, TypedDict
 
@@ -95,28 +96,74 @@ class ForegroundGame(TypedDict):
     shield_offset: NotRequired[int]
 
 
+_LOL_BUNDLE_ID = "com.riotgames.LeagueofLegends.GameClient"
+
+
+def _mac_lol_window() -> WindowInfo | None:
+    import AppKit as AK
+    import Quartz as Q
+
+    workspace = AK.NSWorkspace.sharedWorkspace()
+    front = workspace.frontmostApplication()
+    shield = Q.CGShieldingWindowLevel()
+    if front and str(front.bundleIdentifier() or "").casefold() == _LOL_BUNDLE_ID.casefold():
+        window = _mac_window(
+            front.processIdentifier(), str(front.localizedName()),
+            str(front.bundleIdentifier()), {0, shield},
+        )
+        if window is not None:
+            return window
+
+    # Exclusive fullscreen can hold the physical display while AppKit still
+    # reports the launcher or an app on a different monitor as frontmost.
+    status, displays, _count = Q.CGGetActiveDisplayList(16, None, None)
+    if status != Q.kCGErrorSuccess:
+        return None
+    captured_bounds: set[tuple[int, int, int, int]] = set()
+    for display in displays:
+        if Q.CGDisplayIsCaptured(display):
+            rect = Q.CGDisplayBounds(display)
+            captured_bounds.add((
+                round(rect.origin.x), round(rect.origin.y),
+                round(rect.size.width), round(rect.size.height),
+            ))
+    if not captured_bounds:
+        return None
+    for app in AK.NSRunningApplication.runningApplicationsWithBundleIdentifier_(_LOL_BUNDLE_ID):
+        window = _mac_window(
+            app.processIdentifier(), str(app.localizedName()), _LOL_BUNDLE_ID, {shield},
+        )
+        if (
+            window is not None
+            and (bounds := window.get("bounds")) is not None
+            and (bounds["x"], bounds["y"], bounds["width"], bounds["height"]) in captured_bounds
+        ):
+            return window
+    return None
+
+
+def lol_capture_window() -> WindowInfo | None:
+    """Select the live game for LoL-only screen summaries."""
+    if sys.platform == "darwin":
+        return _mac_lol_window()
+    window = focused_window(allow_fullscreen=False)
+    if window is not None and window["app"].strip().casefold() in {
+        "league of legends", "leagueoflegends"
+    }:
+        return window
+    return None
+
+
 def foreground_game() -> ForegroundGame | None:
     if sys.platform not in {"darwin", "win32"}:
         return None
     if sys.platform == "darwin":
-        import AppKit as AK
         import Quartz as Q
-        front = AK.NSWorkspace.sharedWorkspace().frontmostApplication()
-        if (
-            front
-            and str(front.bundleIdentifier() or "").casefold()
-            == "com.riotgames.leagueoflegends.gameclient"
-        ):
-            shield = Q.CGShieldingWindowLevel()
-            window = _mac_window(
-                front.processIdentifier(),
-                str(front.localizedName()),
-                str(front.bundleIdentifier()),
-                {0, shield},
-            )
-            if window is None:
-                return None
+
+        window = _mac_lol_window()
+        if window is not None:
             result: ForegroundGame = {"game": "lol", "bounds": window.get("bounds")}
+            shield = Q.CGShieldingWindowLevel()
             if window.get("layer") == shield:
                 result["shield_offset"] = (
                     shield + 1 - Q.CGWindowLevelForKey(Q.kCGScreenSaverWindowLevelKey)
@@ -126,8 +173,7 @@ def foreground_game() -> ForegroundGame | None:
     if window is None:
         return None
     app = window["app"].strip().casefold()
-    if (window.get("bundle_id", "").casefold() == "com.riotgames.leagueoflegends.gameclient"
-            or app == "league of legends"):
+    if sys.platform == "win32" and app in {"league of legends", "leagueoflegends"}:
         return {"game": "lol", "bounds": window.get("bounds")}
     if window.get("bundle_id") == "com.kurogame.mingchao" or app in {"wuthering waves", "鸣潮"}:
         return {"game": "wuwa", "bounds": window.get("bounds")}
@@ -146,6 +192,7 @@ class WindowSummary:
         log_path: str | Path | None = None,
         window_allowed: Callable[[WindowInfo], bool] | None = None,
         vision_bundle: Path | None = None,
+        window_for_capture: Callable[[], WindowInfo | None] | None = None,
     ) -> None:
         self.workspace = Path(workspace or Path.cwd())
         self.emit, self.interval = emit, interval
@@ -175,8 +222,10 @@ class WindowSummary:
         self.capture_failures = 0
         self.latest_frame: VisualFrame | None = None
         self.inference_lock = asyncio.Lock()
+        self.observation_requested = asyncio.Event()
         self.model_errors: TextIO | None = None
         self.window_allowed = window_allowed
+        self.window_for_capture = window_for_capture
         self.vision_bundle = vision_bundle
 
     async def stop(self) -> None:
@@ -187,12 +236,17 @@ class WindowSummary:
             self.task = None
         await self._stop_model()
 
+    def _capture_window(self) -> WindowInfo | None:
+        if self.window_for_capture is None:
+            return focused_window()
+        return self.window_for_capture()
+
     def current_frame(self, *, requested_at: float) -> VisualFrame | None:
         frame = self.latest_frame
         if frame is None or not 0 <= time.time() - frame.captured_at <= 45 \
                 or not 0 <= requested_at - frame.captured_at <= 45:
             return None
-        window = focused_window()
+        window = self._capture_window()
         if window is None or (self.window_allowed is not None and not self.window_allowed(window)):
             return None
         return frame if window["app"] == frame.app and window["id"] == frame.window_id else None
@@ -314,15 +368,21 @@ class WindowSummary:
             raise RuntimeError(result["error"])
         return result
 
+    def request_observation(self) -> None:
+        self.observation_requested.set()
+
     async def run(self) -> None:
         self.task = asyncio.current_task()
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.emit("context.loading", context_status="正在加载本地模型…", context_text="")
             while True:
+                self.observation_requested.clear()
                 started = time.monotonic()
                 await self.observe()
-                await asyncio.sleep(max(.1, self.interval - (time.monotonic() - started)))
+                remaining = max(.1, self.interval - (time.monotonic() - started))
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self.observation_requested.wait(), remaining)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -337,7 +397,7 @@ class WindowSummary:
 
     async def observe(self) -> None:
         from PIL import Image
-        window = focused_window()
+        window = self._capture_window()
         if not window:
             self.latest_frame = None
             self.emit("context.waiting", context_text="", context_status="等待可读取的前台窗口")
@@ -347,11 +407,12 @@ class WindowSummary:
             self.emit("context.waiting", context_text="", context_app="", context_window_id=0,
                       context_at=0, context_status="LOL 陪玩仅观察游戏窗口；请将游戏切到前台")
             return
-        if window["app"].lower() == "electron" and window.get("title", "").startswith("BoxAgent ·"):
+        title = window.get("title", "")
+        if window["app"].lower() == "electron" and title.startswith("BoxAgent ·"):
             self.latest_frame = None
             # Do not feed the assistant's own previous claims back as screen facts.
             self.emit("context.updated", context_status="", context_text=(
-                f"当前前台是桌宠自身窗口「{window['title']}」。"
+                f"当前前台是桌宠自身窗口「{title}」。"
                 "其中聊天消息是历史文字，不能据此判断其他网页或应用已打开。"
                 "若要观察其他应用，需要先切换到目标窗口。"),
                 context_app=window["app"], context_window_id=window["id"], context_at=time.time())
@@ -383,7 +444,7 @@ class WindowSummary:
             image_bytes = path.read_bytes()
             result = await self._infer(path, window=window)
         # 推理期间切换窗口时丢弃过时结果，避免把旧内容当作当前上下文。
-        if focused_window() != window or (
+        if self._capture_window() != window or (
                 self.window_allowed is not None and not self.window_allowed(window)):
             self.latest_frame = None
             self.emit("context.stale", context_text="", context_status="窗口已切换，等待下一次观察")

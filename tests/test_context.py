@@ -20,6 +20,7 @@ from boxagent.infrastructure.perception.qwen_mlx import (
     WindowSummary,
     focused_window,
     foreground_game,
+    lol_capture_window,
 )
 
 VISION_WORKER = "boxagent.infrastructure.perception.window_summary_worker"
@@ -340,6 +341,8 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             CGShieldingWindowLevel=lambda: 2147483628,
             CGWindowLevelForKey=lambda _: 1000,
             kCGScreenSaverWindowLevelKey=13,
+            kCGErrorSuccess=0,
+            CGGetActiveDisplayList=lambda *_args: (0, (), 0),
         )
         rect = {"x": 0, "y": 0, "width": 1920, "height": 1200}
         with (
@@ -359,18 +362,104 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(foreground_game())
             self.assertEqual(window.call_args.args[-1], {0})
 
-    async def test_lol_mode_rejects_previously_captured_browser_reference(self) -> None:
+    def test_lol_exclusive_display_remains_visible_with_a_stale_foreground_app(self) -> None:
+        front = SimpleNamespace(bundleIdentifier=lambda: "com.example.accelerator",
+                                processIdentifier=lambda: 21,
+                                localizedName=lambda: "Game accelerator")
+        game = SimpleNamespace(bundleIdentifier=lambda: "com.riotgames.LeagueofLegends.GameClient",
+                                processIdentifier=lambda: 42,
+                                localizedName=lambda: "League Of Legends")
+        appkit = SimpleNamespace(NSWorkspace=Mock())
+        workspace = appkit.NSWorkspace.sharedWorkspace.return_value
+        workspace.frontmostApplication.return_value = front
+        appkit.NSRunningApplication = SimpleNamespace(
+            runningApplicationsWithBundleIdentifier_=Mock(return_value=[game])
+        )
+        rect = {"x": 0, "y": 0, "width": 3840, "height": 2160}
+        screen = SimpleNamespace(
+            origin=SimpleNamespace(x=0, y=0),
+            size=SimpleNamespace(width=3840, height=2160),
+        )
+        capture = Mock(return_value=True)
+        shield_level = 2147483628
+        quartz = SimpleNamespace(
+            kCGErrorSuccess=0, CGGetActiveDisplayList=lambda *_args: (0, (3,), 1),
+            CGDisplayIsCaptured=capture, CGDisplayBounds=lambda _display: screen,
+            CGShieldingWindowLevel=lambda: shield_level, CGWindowLevelForKey=lambda _key: 1000,
+            kCGScreenSaverWindowLevelKey=13,
+        )
+        game_window = {"id": 7, "app": "League Of Legends", "layer": shield_level, "bounds": rect}
+        with (
+            patch.dict("sys.modules", {"AppKit": appkit, "Quartz": quartz}),
+            patch("boxagent.infrastructure.perception.qwen_mlx.sys.platform", "darwin"),
+            patch(
+                "boxagent.infrastructure.perception.qwen_mlx._mac_window",
+                side_effect=lambda pid, *_args: game_window if pid == 42 else None,
+            ) as select_window,
+        ):
+            self.assertEqual(lol_capture_window(), game_window)
+            self.assertEqual(
+                foreground_game(), {"game": "lol", "bounds": rect, "shield_offset": 2147482629}
+            )
+            select_window.assert_called_with(42, "League Of Legends", game.bundleIdentifier(),
+                                             {shield_level})
+            screen.origin.x = 50
+            self.assertIsNone(lol_capture_window())
+            self.assertIsNone(foreground_game())
+            screen.origin.x = 0
+            capture.return_value = False
+            self.assertIsNone(lol_capture_window())
+            self.assertIsNone(foreground_game())
+
+    async def test_lol_screen_reference_uses_only_the_game_window(self) -> None:
         from boxagent.bootstrap.engine import current_screen_reference
         from boxagent.core.states import Snapshot
 
-        window = {"id": 1, "app": "Browser"}
-        state = Snapshot(context_enabled=True, context_text="浏览器页面",
-                         context_at=time.time(), context_app="Browser", context_window_id=1,
-                         lol_companion_enabled=True)
-        with patch("boxagent.infrastructure.perception.focused_window", return_value=window):
+        state = Snapshot(context_enabled=True, context_text="浏览器页面", context_app="Browser",
+                         context_at=time.time(), context_window_id=1, lol_companion_enabled=True)
+        with (
+            patch("boxagent.infrastructure.perception.focused_window",
+                  return_value={"id": 1, "app": "Browser"}),
+            patch("boxagent.infrastructure.perception.qwen_mlx.lol_capture_window",
+                  return_value={"id": 2, "app": "League of Legends"}),
+        ):
             self.assertEqual(current_screen_reference(state), "")
+            state.context_app = "League of Legends"
+            state.context_window_id = 2
+            state.context_text = "游戏画面"
+            self.assertEqual(current_screen_reference(state), "")
+            state.lol_companion_status = "voice_waiting"
+            self.assertIn("游戏画面", current_screen_reference(state))
             state.lol_companion_enabled = False
+            self.assertEqual(current_screen_reference(state), "")
+            state.context_app = "Browser"
+            state.context_window_id = 1
+            state.context_text = "浏览器页面"
             self.assertIn("浏览器页面", current_screen_reference(state))
+
+    async def test_observation_request_interrupts_the_idle_interval(self) -> None:
+        observed = asyncio.Event()
+        calls = 0
+
+        async def observe() -> None:
+            nonlocal calls
+            calls += 1
+            observed.set()
+
+        with TemporaryDirectory() as directory:
+            observer = WindowSummary(lambda *_args, **_kwargs: None, interval=60,
+                                     log_path=Path(directory) / "context.log")
+            observer.observe = observe
+            runner = asyncio.create_task(observer.run())
+            try:
+                await asyncio.wait_for(observed.wait(), 1)
+                observed.clear()
+                observer.request_observation()
+                await asyncio.wait_for(observed.wait(), 1)
+                self.assertEqual(calls, 2)
+            finally:
+                await observer.stop()
+                await asyncio.gather(runner, return_exceptions=True)
 
     async def test_lol_mode_never_captures_other_foreground_windows(self) -> None:
         events = []

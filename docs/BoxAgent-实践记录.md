@@ -3144,3 +3144,11 @@ Ruff、mypy 和 Pyright 通过。pytest 883 项通过、45 项跳过、152 个�
 视觉摘要、记忆写入、意图 Worker 和依赖的视觉推理模块迁入 `infrastructure`。保留各自的隔离解释器及 JSONL 协议，统一从 Python 包启动；生产代码禁止引用 `scripts/`，旧 PoC 移至 `scripts/archive/`。[开发入口](../web/panel/scripts/dev.mjs) · [架构检查](../tests/test_architecture.py)
 
 Ruff、严格 mypy 和 Pyright 通过。pytest 886 项通过、45 项跳过、152 个子测试通过。面板和 VRM 构建通过，分别通过 206 项和 45 项测试。真实 Electron 热更新保留按钮状态，隔离桌面冒烟、本地 MLX 视觉摘要及记忆 Worker 启动、意图 Worker 握手、打包源码预置均通过。专用 M3 Pro 缓存验收在本机 g16g 架构复现了 HEAD 的同一断言失败，待对应硬件验证。
+
+### 2026-12-07 · LoL 对局数据触发悬浮球和画面观察
+
+实战中 Riot 已有有效对局数据，macOS 前台查询曾返回加速器，可见的 LoL 独占窗口仍在主屏屏蔽层。复用 Live Client Data API 的既有轮询，有效对局状态启动悬浮球定位，关麦仍可见。屏幕总结开启时，对局开始唤醒首轮观察，后续按原间隔运行。只在已被独占游戏占用的屏幕匹配 Riot 对局进程的可见全屏窗口，普通桌面与《鸣潮》继续走原链路。
+
+运行中的 LoL 用模拟过期前台报告验证了备用窗口定位和本地截图。已覆盖等待入局、关麦状态、屏蔽层、切出游戏和唤醒观察等回归。重启后的真实 LoL 对局中，悬浮球显示在游戏右缘，窗口层为 2147483629，游戏为 2147483628。屏幕总结从开始截图到首次返回约 6.74 秒，下一轮约 3.58 秒，均来自游戏窗口。样本为两轮，未衡量对局帧率变化。 [窗口识别](../src/boxagent/infrastructure/perception/qwen_mlx.py) · [对局信号接线](../src/boxagent/bootstrap/engine.py) · [悬浮球生命周期](../web/panel/desktop/host.cjs)
+
+Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口适配器与采样器无诊断。强制纳入项目门禁之外的 Engine 整文件时，HEAD 和本次均报告同一任务工厂类型诊断。pytest 890 项通过、45 项跳过、152 个子测试通过，面板 206 项通过。
