@@ -1,0 +1,943 @@
+{
+  "date": "2026-12-07",
+  "timezone": "Asia/Shanghai",
+  "capture_name": "20261207-125617-live-lol-vision",
+  "frame_source": "apple-current-frames.json",
+  "sampling_start": 1796619377.411416,
+  "sampling_end": 1796619617.417282,
+  "method": [
+    "Metal telemetry intervals of at least 0.75 s with at least five visible frames, filtered to the real League process PID.",
+    "A second counts as screen-summary active when at least half overlaps a matched context.reading to context.updated window.",
+    "Idle seconds have zero overlap; partially overlapping seconds below 50% are excluded.",
+    "The summary interval includes screenshot, preprocessing and inference; it is not a GPU kernel timer.",
+    "The earlier no-inference baseline is from a different 4K match and gameplay conditions were uncontrolled.",
+    "Percentiles of one-second FPS averages are not per-frame FPS percentiles or 1% low."
+  ],
+  "samples_in_current_match": 229,
+  "system_summary": {
+    "started_at_unix": 1796619377.411284,
+    "engine_before": {
+      "pid": 12189,
+      "state": {
+        "context_enabled": true,
+        "lol_companion_enabled": true,
+        "game_companion_enabled": false,
+        "speaking": false,
+        "voice": "ready"
+      }
+    },
+    "engine_after": {
+      "pid": 12189,
+      "state": {
+        "context_enabled": true,
+        "lol_companion_enabled": true,
+        "game_companion_enabled": false,
+        "speaking": false,
+        "voice": "ready"
+      }
+    },
+    "interrupted": false,
+    "powermetrics_requested": false,
+    "powermetrics_exit_code": null,
+    "sample_count": 241,
+    "elapsed_seconds": 240.005,
+    "roles": {
+      "windowserver": {
+        "peak_sum_rss_mib": 71.48,
+        "peak_cpu_pct": 72.21
+      },
+      "boxagent": {
+        "peak_sum_rss_mib": 93.72,
+        "peak_cpu_pct": 6.02
+      },
+      "electron_gpu_helper": {
+        "peak_sum_rss_mib": 73.52,
+        "peak_cpu_pct": 37.94
+      },
+      "boxagent_child": {
+        "peak_sum_rss_mib": 21.58,
+        "peak_cpu_pct": 1.0
+      },
+      "desktop_service": {
+        "peak_sum_rss_mib": 23.66,
+        "peak_cpu_pct": 4.99
+      },
+      "engine": {
+        "peak_sum_rss_mib": 158.81,
+        "peak_cpu_pct": 28.99
+      },
+      "electron_renderer": {
+        "peak_sum_rss_mib": 372.38,
+        "peak_cpu_pct": 29.99
+      },
+      "intent_worker": {
+        "peak_sum_rss_mib": 31.36,
+        "peak_cpu_pct": 1.0
+      },
+      "jev_worker": {
+        "peak_sum_rss_mib": 621.91,
+        "peak_cpu_pct": 24.0
+      },
+      "lol_game": {
+        "peak_sum_rss_mib": 215.11,
+        "peak_cpu_pct": 148.8
+      },
+      "riot_client": {
+        "peak_sum_rss_mib": 410.12,
+        "peak_cpu_pct": 86.0
+      },
+      "vision_worker": {
+        "peak_sum_rss_mib": 136.17,
+        "peak_cpu_pct": 73.79
+      }
+    },
+    "memory_counter_delta": {
+      "swapins": 13673,
+      "swapouts": 0,
+      "pageouts": 715,
+      "swap_used_mib": -232.0
+    },
+    "gpu_device_pct": {
+      "median": 83.0,
+      "max": 100.0
+    },
+    "event_counts": {
+      "lol.companion": 120,
+      "context.reading": 16,
+      "context.updated": 16,
+      "voice.playback": 10
+    },
+    "screen_summary_cycles": [
+      {
+        "started_at": 1796619379.875683,
+        "ended_at": 1796619381.583906,
+        "elapsed_ms": 1708.2
+      },
+      {
+        "started_at": 1796619394.873546,
+        "ended_at": 1796619398.5698218,
+        "elapsed_ms": 3696.3
+      },
+      {
+        "started_at": 1796619409.8759522,
+        "ended_at": 1796619412.441895,
+        "elapsed_ms": 2565.9
+      },
+      {
+        "started_at": 1796619424.877727,
+        "ended_at": 1796619426.780257,
+        "elapsed_ms": 1902.5
+      },
+      {
+        "started_at": 1796619439.881554,
+        "ended_at": 1796619441.716077,
+        "elapsed_ms": 1834.5
+      },
+      {
+        "started_at": 1796619454.8824708,
+        "ended_at": 1796619456.857269,
+        "elapsed_ms": 1974.8
+      },
+      {
+        "started_at": 1796619469.879429,
+        "ended_at": 1796619473.9118679,
+        "elapsed_ms": 4032.4
+      },
+      {
+        "started_at": 1796619484.882346,
+        "ended_at": 1796619487.038224,
+        "elapsed_ms": 2155.9
+      },
+      {
+        "started_at": 1796619499.883598,
+        "ended_at": 1796619501.857013,
+        "elapsed_ms": 1973.4
+      },
+      {
+        "started_at": 1796619514.882694,
+        "ended_at": 1796619516.831996,
+        "elapsed_ms": 1949.3
+      },
+      {
+        "started_at": 1796619529.885109,
+        "ended_at": 1796619531.954995,
+        "elapsed_ms": 2069.9
+      },
+      {
+        "started_at": 1796619544.885859,
+        "ended_at": 1796619546.886716,
+        "elapsed_ms": 2000.9
+      },
+      {
+        "started_at": 1796619559.887409,
+        "ended_at": 1796619562.218401,
+        "elapsed_ms": 2331.0
+      },
+      {
+        "started_at": 1796619574.8884742,
+        "ended_at": 1796619576.740671,
+        "elapsed_ms": 1852.2
+      },
+      {
+        "started_at": 1796619589.889554,
+        "ended_at": 1796619591.4459531,
+        "elapsed_ms": 1556.4
+      },
+      {
+        "started_at": 1796619604.8906019,
+        "ended_at": 1796619608.770753,
+        "elapsed_ms": 3880.2
+      }
+    ],
+    "engine_log_rows": 229,
+    "log_clipped_samples": 0,
+    "median_capture_ms": 113.88,
+    "label": "live-lol-vision",
+    "interval_seconds": 1.0,
+    "source_head": "400d2bf",
+    "mac_model": "Mac16,12",
+    "mac_ram_bytes": "17179869184",
+    "macos": "27.2.1"
+  },
+  "during_summary": {
+    "sample_count": 32,
+    "fps_median": 57.844,
+    "first_percentile_of_one_second_fps": 20.989,
+    "presented_fps_weighted": 53.662,
+    "mean_of_one_second_mean_interval_ms": 21.333,
+    "median_of_one_second_worst_interval_ms": 37.59,
+    "max_interval_ms": 174.49,
+    "windows_with_interval_above_25ms": 24,
+    "windows_below_58_fps": 17,
+    "mean_on_gpu_ms": 29.887
+  },
+  "same_match_outside_summary": {
+    "sample_count": 174,
+    "fps_median": 60.001,
+    "first_percentile_of_one_second_fps": 45.364,
+    "presented_fps_weighted": 64.32,
+    "mean_of_one_second_mean_interval_ms": 16.242,
+    "median_of_one_second_worst_interval_ms": 16.668,
+    "max_interval_ms": 82.723,
+    "windows_with_interval_above_25ms": 8,
+    "windows_below_58_fps": 4,
+    "mean_on_gpu_ms": 14.591
+  },
+  "previous_no_inference_capture": {
+    "sample_count": 46,
+    "fps_median": 72.671,
+    "first_percentile_of_one_second_fps": 59.896,
+    "presented_fps_weighted": 72.292,
+    "mean_of_one_second_mean_interval_ms": 14.195,
+    "median_of_one_second_worst_interval_ms": 23.152,
+    "max_interval_ms": 117.85,
+    "windows_with_interval_above_25ms": 11,
+    "windows_below_58_fps": 0,
+    "mean_on_gpu_ms": 10.543
+  },
+  "cycle_count": 16,
+  "cycles": [
+    {
+      "id": 1,
+      "start": 1796619379.875683,
+      "end": 1796619381.583906,
+      "duration_ms": 1708,
+      "during": {
+        "sample_count": 1,
+        "fps_median": 52.875,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 52.841,
+        "mean_of_one_second_mean_interval_ms": 18.869,
+        "median_of_one_second_worst_interval_ms": 33.335,
+        "max_interval_ms": 33.335,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 25.972
+      },
+      "prior_5s": {
+        "sample_count": 1,
+        "fps_median": 60.131,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 60.12,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.586
+      },
+      "next_5s": {
+        "sample_count": 3,
+        "fps_median": 99.265,
+        "first_percentile_of_one_second_fps": 60.445,
+        "presented_fps_weighted": 98.571,
+        "mean_of_one_second_mean_interval_ms": 11.135,
+        "median_of_one_second_worst_interval_ms": 21.078,
+        "max_interval_ms": 23.606,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 9.321
+      }
+    },
+    {
+      "id": 2,
+      "start": 1796619394.873546,
+      "end": 1796619398.5698218,
+      "duration_ms": 3696,
+      "during": {
+        "sample_count": 3,
+        "fps_median": 28.047,
+        "first_percentile_of_one_second_fps": 23.093,
+        "presented_fps_weighted": 38.013,
+        "mean_of_one_second_mean_interval_ms": 31.627,
+        "median_of_one_second_worst_interval_ms": 140.721,
+        "max_interval_ms": 174.49,
+        "windows_with_interval_above_25ms": 3,
+        "windows_below_58_fps": 2,
+        "mean_on_gpu_ms": 54.809
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 75.054,
+        "first_percentile_of_one_second_fps": 54.118,
+        "presented_fps_weighted": 73.945,
+        "mean_of_one_second_mean_interval_ms": 14.302,
+        "median_of_one_second_worst_interval_ms": 24.975,
+        "max_interval_ms": 39.328,
+        "windows_with_interval_above_25ms": 2,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 14.664
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.002,
+        "first_percentile_of_one_second_fps": 59.906,
+        "presented_fps_weighted": 70.715,
+        "mean_of_one_second_mean_interval_ms": 14.916,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 28.129,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.293
+      }
+    },
+    {
+      "id": 3,
+      "start": 1796619409.8759522,
+      "end": 1796619412.441895,
+      "duration_ms": 2566,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 37.569,
+        "first_percentile_of_one_second_fps": 35.05,
+        "presented_fps_weighted": 37.575,
+        "mean_of_one_second_mean_interval_ms": 25.533,
+        "median_of_one_second_worst_interval_ms": 50.369,
+        "max_interval_ms": 51.351,
+        "windows_with_interval_above_25ms": 2,
+        "windows_below_58_fps": 2,
+        "mean_on_gpu_ms": 38.254
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 60.042,
+        "first_percentile_of_one_second_fps": 48.392,
+        "presented_fps_weighted": 72.018,
+        "mean_of_one_second_mean_interval_ms": 15.63,
+        "median_of_one_second_worst_interval_ms": 20.456,
+        "max_interval_ms": 50.002,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 18.423
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 59.962,
+        "first_percentile_of_one_second_fps": 59.903,
+        "presented_fps_weighted": 59.985,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.762
+      }
+    },
+    {
+      "id": 4,
+      "start": 1796619424.877727,
+      "end": 1796619426.780257,
+      "duration_ms": 1903,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 59.765,
+        "first_percentile_of_one_second_fps": 59.541,
+        "presented_fps_weighted": 59.783,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 17.022
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.998,
+        "first_percentile_of_one_second_fps": 59.977,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.255
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 59.998,
+        "first_percentile_of_one_second_fps": 59.995,
+        "presented_fps_weighted": 59.985,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.227
+      }
+    },
+    {
+      "id": 5,
+      "start": 1796619439.881554,
+      "end": 1796619441.716077,
+      "duration_ms": 1835,
+      "during": {
+        "sample_count": 1,
+        "fps_median": 53.997,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 54.0,
+        "mean_of_one_second_mean_interval_ms": 18.519,
+        "median_of_one_second_worst_interval_ms": 66.669,
+        "max_interval_ms": 66.669,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 21.05
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.997,
+        "first_percentile_of_one_second_fps": 59.996,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.501
+      },
+      "next_5s": {
+        "sample_count": 3,
+        "fps_median": 59.997,
+        "first_percentile_of_one_second_fps": 59.993,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.922
+      }
+    },
+    {
+      "id": 6,
+      "start": 1796619454.8824708,
+      "end": 1796619456.857269,
+      "duration_ms": 1975,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 93.581,
+        "first_percentile_of_one_second_fps": 78.325,
+        "presented_fps_weighted": 93.594,
+        "mean_of_one_second_mean_interval_ms": 10.995,
+        "median_of_one_second_worst_interval_ms": 27.424,
+        "max_interval_ms": 34.947,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 11.247
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.996,
+        "first_percentile_of_one_second_fps": 59.995,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.151
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 56.141,
+        "first_percentile_of_one_second_fps": 31.121,
+        "presented_fps_weighted": 58.824,
+        "mean_of_one_second_mean_interval_ms": 20.684,
+        "median_of_one_second_worst_interval_ms": 36.125,
+        "max_interval_ms": 82.723,
+        "windows_with_interval_above_25ms": 2,
+        "windows_below_58_fps": 2,
+        "mean_on_gpu_ms": 27.653
+      }
+    },
+    {
+      "id": 7,
+      "start": 1796619469.879429,
+      "end": 1796619473.9118679,
+      "duration_ms": 4032,
+      "during": {
+        "sample_count": 4,
+        "fps_median": 30.523,
+        "first_percentile_of_one_second_fps": 20.971,
+        "presented_fps_weighted": 32.992,
+        "mean_of_one_second_mean_interval_ms": 35.001,
+        "median_of_one_second_worst_interval_ms": 60.331,
+        "max_interval_ms": 87.98,
+        "windows_with_interval_above_25ms": 4,
+        "windows_below_58_fps": 4,
+        "mean_on_gpu_ms": 55.438
+      },
+      "prior_5s": {
+        "sample_count": 3,
+        "fps_median": 59.904,
+        "first_percentile_of_one_second_fps": 59.78,
+        "presented_fps_weighted": 59.885,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.373
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.002,
+        "first_percentile_of_one_second_fps": 59.824,
+        "presented_fps_weighted": 60.015,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.669,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 12.868
+      }
+    },
+    {
+      "id": 8,
+      "start": 1796619484.882346,
+      "end": 1796619487.038224,
+      "duration_ms": 2156,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 69.667,
+        "first_percentile_of_one_second_fps": 68.037,
+        "presented_fps_weighted": 69.674,
+        "mean_of_one_second_mean_interval_ms": 14.396,
+        "median_of_one_second_worst_interval_ms": 31.882,
+        "max_interval_ms": 36.987,
+        "windows_with_interval_above_25ms": 2,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 16.841
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 60.202,
+        "first_percentile_of_one_second_fps": 59.609,
+        "presented_fps_weighted": 60.09,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.942
+      },
+      "next_5s": {
+        "sample_count": 3,
+        "fps_median": 60.003,
+        "first_percentile_of_one_second_fps": 59.945,
+        "presented_fps_weighted": 60.035,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.674,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 12.991
+      }
+    },
+    {
+      "id": 9,
+      "start": 1796619499.883598,
+      "end": 1796619501.857013,
+      "duration_ms": 1973,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 61.428,
+        "first_percentile_of_one_second_fps": 60.025,
+        "presented_fps_weighted": 61.439,
+        "mean_of_one_second_mean_interval_ms": 16.271,
+        "median_of_one_second_worst_interval_ms": 30.098,
+        "max_interval_ms": 43.527,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 17.364
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.997,
+        "first_percentile_of_one_second_fps": 59.897,
+        "presented_fps_weighted": 60.06,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.514
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 59.907,
+        "first_percentile_of_one_second_fps": 59.812,
+        "presented_fps_weighted": 59.985,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.36
+      }
+    },
+    {
+      "id": 10,
+      "start": 1796619514.882694,
+      "end": 1796619516.831996,
+      "duration_ms": 1949,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 59.966,
+        "first_percentile_of_one_second_fps": 59.936,
+        "presented_fps_weighted": 59.97,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.662
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.974,
+        "first_percentile_of_one_second_fps": 59.804,
+        "presented_fps_weighted": 60.015,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.061
+      },
+      "next_5s": {
+        "sample_count": 3,
+        "fps_median": 60.059,
+        "first_percentile_of_one_second_fps": 60.001,
+        "presented_fps_weighted": 60.052,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.811
+      }
+    },
+    {
+      "id": 11,
+      "start": 1796619529.885109,
+      "end": 1796619531.954995,
+      "duration_ms": 2070,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 62.996,
+        "first_percentile_of_one_second_fps": 57.166,
+        "presented_fps_weighted": 63.0,
+        "mean_of_one_second_mean_interval_ms": 16.019,
+        "median_of_one_second_worst_interval_ms": 41.668,
+        "max_interval_ms": 50.002,
+        "windows_with_interval_above_25ms": 2,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 17.478
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.998,
+        "first_percentile_of_one_second_fps": 59.741,
+        "presented_fps_weighted": 59.955,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.914
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 59.988,
+        "first_percentile_of_one_second_fps": 59.791,
+        "presented_fps_weighted": 59.985,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.312
+      }
+    },
+    {
+      "id": 12,
+      "start": 1796619544.885859,
+      "end": 1796619546.886716,
+      "duration_ms": 2001,
+      "during": {
+        "sample_count": 2,
+        "fps_median": 59.0,
+        "first_percentile_of_one_second_fps": 58.02,
+        "presented_fps_weighted": 59.0,
+        "mean_of_one_second_mean_interval_ms": 16.955,
+        "median_of_one_second_worst_interval_ms": 25.001,
+        "max_interval_ms": 33.335,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 15.798
+      },
+      "prior_5s": {
+        "sample_count": 3,
+        "fps_median": 60.001,
+        "first_percentile_of_one_second_fps": 60.001,
+        "presented_fps_weighted": 60.196,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.8
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.001,
+        "first_percentile_of_one_second_fps": 60.0,
+        "presented_fps_weighted": 60.015,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.669,
+        "max_interval_ms": 16.671,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 12.508
+      }
+    },
+    {
+      "id": 13,
+      "start": 1796619559.887409,
+      "end": 1796619562.218401,
+      "duration_ms": 2331,
+      "during": {
+        "sample_count": 1,
+        "fps_median": 55.002,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 55.0,
+        "mean_of_one_second_mean_interval_ms": 18.183,
+        "median_of_one_second_worst_interval_ms": 38.194,
+        "max_interval_ms": 38.194,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 1,
+        "mean_on_gpu_ms": 24.051
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 60.001,
+        "first_percentile_of_one_second_fps": 60.001,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 14.669
+      },
+      "next_5s": {
+        "sample_count": 3,
+        "fps_median": 59.999,
+        "first_percentile_of_one_second_fps": 59.997,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 13.79
+      }
+    },
+    {
+      "id": 14,
+      "start": 1796619574.8884742,
+      "end": 1796619576.740671,
+      "duration_ms": 1852,
+      "during": {
+        "sample_count": 1,
+        "fps_median": 59.002,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 59.0,
+        "mean_of_one_second_mean_interval_ms": 16.95,
+        "median_of_one_second_worst_interval_ms": 39.891,
+        "max_interval_ms": 39.891,
+        "windows_with_interval_above_25ms": 1,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 20.638
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.999,
+        "first_percentile_of_one_second_fps": 59.998,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.697
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.001,
+        "first_percentile_of_one_second_fps": 59.999,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.144
+      }
+    },
+    {
+      "id": 15,
+      "start": 1796619589.889554,
+      "end": 1796619591.4459531,
+      "duration_ms": 1556,
+      "during": {
+        "sample_count": 1,
+        "fps_median": 60.0,
+        "first_percentile_of_one_second_fps": null,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 19.522
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 60.001,
+        "first_percentile_of_one_second_fps": 60.0,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.281
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.002,
+        "first_percentile_of_one_second_fps": 59.994,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.962
+      }
+    },
+    {
+      "id": 16,
+      "start": 1796619604.8906019,
+      "end": 1796619608.770753,
+      "duration_ms": 3880,
+      "during": {
+        "sample_count": 4,
+        "fps_median": 46.501,
+        "first_percentile_of_one_second_fps": 32.362,
+        "presented_fps_weighted": 45.266,
+        "mean_of_one_second_mean_interval_ms": 22.895,
+        "median_of_one_second_worst_interval_ms": 41.668,
+        "max_interval_ms": 66.669,
+        "windows_with_interval_above_25ms": 4,
+        "windows_below_58_fps": 4,
+        "mean_on_gpu_ms": 39.913
+      },
+      "prior_5s": {
+        "sample_count": 4,
+        "fps_median": 59.995,
+        "first_percentile_of_one_second_fps": 59.982,
+        "presented_fps_weighted": 60.0,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.668,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.788
+      },
+      "next_5s": {
+        "sample_count": 4,
+        "fps_median": 60.002,
+        "first_percentile_of_one_second_fps": 60.0,
+        "presented_fps_weighted": 60.005,
+        "mean_of_one_second_mean_interval_ms": 16.667,
+        "median_of_one_second_worst_interval_ms": 16.668,
+        "max_interval_ms": 16.669,
+        "windows_with_interval_above_25ms": 0,
+        "windows_below_58_fps": 0,
+        "mean_on_gpu_ms": 15.761
+      }
+    }
+  ],
+  "fully_contained_in_screen_summary": {
+    "sample_count": 23,
+    "windows_with_interval_above_25ms": 20,
+    "median_of_one_second_worst_interval_ms": 43.527
+  },
+  "cycles_with_interval_above_25ms": 13,
+  "cycle_duration_median_ms": 1988.0,
+  "source_note": "Mac local trace and sanitized BoxAgent timeline. Apple raw traces remain in the local capture folder. The reference trace is the stutter-now collection from 12:40:25 to 12:41:10, previous 4K match, without any successful screen summary. Present rates are from the same Metal tool for both matches.",
+  "vision_worker_cpu_pct": {
+    "idle": {
+      "sample_count": 185,
+      "median": 0.0,
+      "peak": 0.0
+    },
+    "summary": {
+      "sample_count": 42,
+      "median": 20.98,
+      "peak": 73.79
+    }
+  },
+  "excluding_logged_voice_playback": {
+    "during_summary": {
+      "sample_count": 30,
+      "windows_with_interval_above_25ms": 22
+    },
+    "same_match_outside_summary": {
+      "sample_count": 150,
+      "windows_with_interval_above_25ms": 7
+    }
+  }
+}

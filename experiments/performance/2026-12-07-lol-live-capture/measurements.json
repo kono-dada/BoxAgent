@@ -1,0 +1,165 @@
+{
+  "date": "2026-12-07",
+  "timezone": "Asia/Shanghai",
+  "scope": "Machine-derived summary of two uncontrolled games with BoxAgent active. No game-only comparison.",
+  "window_alignment": "Treat CSV game.time as the end of each aggregate and add the r3dlog GAMESTATE_GAMELOOP anchor. Check engine events with a two-second margin. No frame-level timestamps or present-mode trace.",
+  "first_game": {
+    "resolution": [
+      1920,
+      1200
+    ],
+    "screen_summary_enabled": false,
+    "game_log_mean_fps": 137.37,
+    "game_log_max_frame_ms": 46.63,
+    "near_60_fps_windows": [
+      {
+        "start": "2026-12-07T12:02:45.417+08:00",
+        "end": "2026-12-07T12:02:55.420+08:00",
+        "mean_frame_ms": 16.668,
+        "samples": 10,
+        "system_gpu_median_pct": 83.5,
+        "system_gpu_max_pct": 89.0,
+        "swap_used_delta_mib": 140.88,
+        "swapout_pages_delta": 11576
+      },
+      {
+        "start": "2026-12-07T12:02:55.420+08:00",
+        "end": "2026-12-07T12:03:05.419+08:00",
+        "mean_frame_ms": 16.667,
+        "samples": 10,
+        "system_gpu_median_pct": 81.0,
+        "system_gpu_max_pct": 87.0,
+        "swap_used_delta_mib": 0.0,
+        "swapout_pages_delta": 0
+      }
+    ],
+    "boxagent_event_counts_in_window_with_margin": {
+      "lol.companion": 12
+    },
+    "game_process_cpu_rss": "Unusable because the original collector classified the launcher as the game."
+  },
+  "second_game": {
+    "resolution": [
+      3840,
+      2160
+    ],
+    "screen_summary_enabled": true,
+    "screen_summary_cycles": [],
+    "event_counts": {
+      "lol.companion": 60,
+      "voice.playback": 10,
+      "context.waiting": 8
+    },
+    "sample_count": 103,
+    "matched_game_process_samples": 102,
+    "elapsed_seconds": 120.095,
+    "median_host_collection_ms": 472.95,
+    "whole_capture_gpu_device_pct": {
+      "median": 83.0,
+      "max": 100.0
+    },
+    "whole_capture_memory_counter_delta": {
+      "swapins": 34446,
+      "swapouts": 95416,
+      "pageouts": 1461,
+      "swap_used_mib": 970.88
+    },
+    "process_group_samples_during_game": {
+      "electron_main_renderers_gpu_helper": {
+        "cpu_median_pct": 5.96,
+        "cpu_peak_pct": 63.91,
+        "cpu_active_samples": 100,
+        "rss_median_sum_mib": 369.84,
+        "rss_peak_sum_mib": 392.27
+      },
+      "python_engine_service_workers": {
+        "cpu_median_pct": 15.42,
+        "cpu_peak_pct": 33.83,
+        "cpu_active_samples": 100,
+        "rss_median_sum_mib": 640.66,
+        "rss_peak_sum_mib": 832.86
+      },
+      "lol_game": {
+        "cpu_median_pct": 72.89,
+        "cpu_peak_pct": 164.21,
+        "cpu_active_samples": 100,
+        "rss_median_sum_mib": 637.17,
+        "rss_peak_sum_mib": 659.75
+      }
+    }
+  },
+  "rss_measurement_note": "Group RSS is a sum of resident-set quantities and can count shared pages more than once.",
+  "cpu_measurement_note": "One full logical CPU is 100%. Active samples count nonzero cumulative CPU deltas.",
+  "local_raw_capture_folders": [
+    "20261207-120218-boxagent-normal",
+    "20261207-122455-screen-summary-on",
+    "20261207-124025-stutter-now"
+  ],
+  "user_reported_stutter": {
+    "source": "User reported lag; following window is original machine telemetry.",
+    "start": "2026-12-07T12:40:25+08:00",
+    "end": "2026-12-07T12:41:10+08:00",
+    "elapsed_seconds": 45.005,
+    "sample_count": 24,
+    "sample_interval_seconds": 2.0,
+    "game_process_sample_count": 24,
+    "gpu_device_pct": {
+      "median": 80.5,
+      "max": 92.0
+    },
+    "memory_counter_delta": {
+      "swapins": 4188,
+      "swapouts": 0,
+      "pageouts": 93,
+      "swap_used_mib": -64.0
+    },
+    "page_size_bytes": 16384,
+    "event_counts": {
+      "lol.companion": 24,
+      "context.waiting": 3,
+      "voice.playback": 3
+    },
+    "screen_summary_cycles": [],
+    "process_group_cpu": {
+      "lol_game": {
+        "cpu_median_pct": 146.08,
+        "cpu_peak_pct": 172.87
+      },
+      "windowserver": {
+        "cpu_median_pct": 52.0,
+        "cpu_peak_pct": 60.45
+      },
+      "boxagent_python": {
+        "cpu_median_pct": 14.5,
+        "cpu_peak_pct": 18.0
+      },
+      "boxagent_electron": {
+        "cpu_median_pct": 5.5,
+        "cpu_peak_pct": 19.0
+      }
+    },
+    "available_game_csv_through": "2026-12-07T12:41:44+08:00",
+    "overlapping_game_csv_intervals": [
+      {
+        "approximate_end": "2026-12-07T12:40:35+08:00",
+        "frame_mean_ms": 9.04,
+        "network_rtt_mean_ms": 62.3
+      },
+      {
+        "approximate_end": "2026-12-07T12:40:45+08:00",
+        "frame_mean_ms": 10.15,
+        "network_rtt_mean_ms": 59.6
+      },
+      {
+        "approximate_end": "2026-12-07T12:40:54+08:00",
+        "frame_mean_ms": 12.91,
+        "network_rtt_mean_ms": 50.1
+      },
+      {
+        "approximate_end": "2026-12-07T12:41:04+08:00",
+        "frame_mean_ms": 16.67,
+        "network_rtt_mean_ms": 61.0
+      }
+    ]
+  }
+}
