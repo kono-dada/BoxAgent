@@ -172,9 +172,13 @@ class DesktopHost {
     const relativeLevel = !scene && level === 1 ? 0 : level;
     window.setAlwaysOnTop(true, scene ? 'screen-saver' : 'floating', relativeLevel);
   }
-  isSceneDisplay() {
-    return this.displayProfile === 'hardware' && Boolean(this.displayTarget)
-      && this.preferredDisplay().id !== screen.getPrimaryDisplay().id;
+  isSceneDisplay(displays, primary) {
+    if (this.displayProfile !== 'hardware' || !this.displayTarget || this.displayTarget === 'primary') return false;
+    const available = displays ?? screen.getAllDisplays();
+    const main = primary ?? screen.getPrimaryDisplay();
+    // macOS can promote the selected hardware screen without disconnecting it.
+    return available.length > 1
+      && Boolean(selectedDisplay(available, main, this.displayTarget, this.displayLabel));
   }
   // 指定副屏的场景包含菜单栏区域，角色按真实屏幕坐标绘制。
   stageBounds(pet) {
@@ -334,7 +338,7 @@ class DesktopHost {
     const selected = selectedDisplay(displays, primary, this.displayTarget, this.displayLabel);
     const active = this.displayTarget ? selected || primary
       : this.current ? screen.getDisplayMatching({ ...this.current.origin, ...this.current.viewport }) : primary;
-    const hardware = this.displayProfile === 'hardware' && selected && selected.id !== primary.id;
+    const hardware = this.isSceneDisplay(displays, primary);
     return {
       displays: displays.map(display => ({ id: String(display.id), label: display.label || String(display.id), primary: display.id === primary.id })),
       pet_display_id: String(active.id),
@@ -602,7 +606,8 @@ class DesktopHost {
     const primary = screen.getPrimaryDisplay();
     const display = id === null ? primary : screen.getAllDisplays().find(item => String(item.id) === id);
     if (!display) throw Error('该显示器已断开，请重新选择');
-    const target = id === null ? null : display.id === primary.id ? 'primary' : id;
+    const keepHardwareTarget = this.isSceneDisplay() && display.id === this.preferredDisplay().id;
+    const target = id === null ? null : display.id === primary.id && !keepHardwareTarget ? 'primary' : id;
     const label = target && target !== 'primary' ? display.label || '' : '';
     return this.applyDisplayPreference(target, label, this.displayProfile, display, true);
   }

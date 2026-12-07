@@ -7,7 +7,11 @@ function selectedDisplay(displays, primary, target, label = '') {
   if (exact?.label === label) return exact;
   // Display IDs can change after reconnecting or rebooting; avoid guessing between identical names.
   const matches = displays.filter(display => display.label === label);
-  return matches.length === 1 ? matches[0] : undefined;
+  if (matches.length === 1) return matches[0];
+  // macOS can first report an external display as "Monitor", before its model name arrives.
+  if (!matches.length && label === 'Monitor' && exact?.internal === false
+      && displays.filter(display => display.internal === false).length === 1) return exact;
+  return undefined;
 }
 
 function targetDisplay(displays, primary, target, label = '') {
@@ -85,10 +89,10 @@ function displayBubbleFrame(previous, area, requestedHeight) {
 }
 
 function hardwarePetScale(pet, scale, area) {
-  const reference = petPlacement(pet, 1, area).crop.height;
-  // The crop includes the shadow and motion padding, so the body is shorter than this target.
-  const defaultScale = Math.min(4, Math.max(1, area.height * .8 / Math.max(1, reference)));
-  return Math.min(6, scale * defaultScale);
+  const { crop } = petPlacement(pet, 1, area);
+  // Fit the shadow and motion bounds too, leaving room to enlarge on portrait screens.
+  const fit = Math.min(area.width / Math.max(1, crop.width), area.height / Math.max(1, crop.height));
+  return scale * Math.max(1, fit * .8);
 }
 
 function companionDisplayAreas(pet, scale, area, requestedHeight) {

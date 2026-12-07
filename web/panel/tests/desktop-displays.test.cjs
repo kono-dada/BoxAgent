@@ -613,6 +613,32 @@ test('startup restores the named secondary when its ID changed', async t => {
   assert(host.displayMenuItems().some(item => item.checked && item.label.includes('12.3FHD')));
 });
 
+test('the selected hardware screen keeps its stage when macOS makes it primary', async t => {
+  const monitor = { ...display(3, 0, 0, 1920, 1080), label: 'DELL P2723QE', internal: false };
+  const builtIn = { ...display(1, -1470, 0, 1470, 956, 2), internal: true };
+  const { host, screen, data } = await fixture(t, {
+    preference: JSON.stringify({ version: 2, target: '3', label: 'Monitor', profile: 'hardware' }),
+    displays: [monitor, builtIn],
+    initialScale: 1.27,
+  });
+  await reportCrop(host);
+  const stage = host.current.stage;
+  assert.equal(host.displayState().active_display_profile, 'hardware');
+  assert.deepEqual(stage.getBounds(), monitor.bounds);
+  assert(host.current.window.getBounds().height > monitor.workArea.height * .8);
+  host.setPetDisplay('3');
+  const saved = JSON.parse(fs.readFileSync(path.join(data, 'display.json'), 'utf8'));
+  assert.equal(saved.target, '3');
+  assert.equal(saved.label, 'DELL P2723QE');
+  screen.displays = [builtIn, monitor];
+  screen.emit('display-metrics-changed');
+  assert.equal(host.displayState().active_display_profile, 'hardware');
+  assert.deepEqual(stage.getBounds(), monitor.bounds);
+  screen.displays = [builtIn];
+  screen.emit('display-removed');
+  assert.equal(host.displayState().active_display_profile, 'desktop');
+});
+
 test('hotplug restores the named display after renumbering, including a pending avatar', async t => {
   const { host, screen } = await fixture(t);
   host.setPetDisplay('2');
@@ -644,6 +670,11 @@ test('a reused display ID cannot override the saved name; ambiguous or missing n
   assert.equal(targetDisplay([primary, wanted, duplicate], primary, '3', '12.3FHD'), wanted);
   assert.equal(targetDisplay([primary, wanted], primary, 'primary', '12.3FHD'), primary);
   assert.equal(targetDisplay([primary, different], primary, '2'), different);
+  const laptop = { ...primary, internal: true };
+  const external = { ...wanted, internal: false };
+  assert.equal(targetDisplay([laptop, external], laptop, '3', 'Monitor'), external);
+  assert.equal(targetDisplay([laptop, external, { ...different, internal: false }], laptop,
+    '3', 'Monitor'), laptop);
 });
 
 test('topology changes during avatar loading also move pending renderer', async t => {
@@ -940,6 +971,31 @@ test('hardware uses compact chat and a larger avatar on an ultrawide display', a
   assert(host.current.window.getBounds().x >= chat.x, 'the pet can use the former chat area');
   host.showBubble();
   assert(host.current.window.getBounds().x + host.current.window.getBounds().width <= host.bubble.getBounds().x);
+});
+
+test('a tall hardware display sizes the avatar by its stage instead of the desktop scale cap', async t => {
+  const secondary = display(2, 1470, 0, 2560, 1600);
+  const { host } = await fixture(t, { displays: [display(1, 0, 0, 1470, 956, 2), secondary] });
+  await reportCrop(host, host.current, .57, .85);
+  host.setPetDisplay('2');
+  host.hideBubble();
+  await host.request('desktop_set_pet_scale', { scale: 3.64 });
+  const desktop = host.current.window.getBounds();
+  host.setDisplayProfile('hardware');
+  await host.request('desktop_set_pet_scale', { scale: 1 });
+  const standard = host.current.window.getBounds();
+  assert(Math.abs(standard.height - secondary.workArea.height * .8) <= 12);
+  await host.request('desktop_set_pet_scale', { scale: 3.64 });
+  const larger = host.current.window.getBounds();
+  assert(larger.height > standard.height * 1.15);
+  inside(larger, secondary.workArea);
+  host.showBubble();
+  const pet = host.current.window.getBounds(), chat = host.bubble.getBounds();
+  assert(pet.x + pet.width <= chat.x);
+  inside(pet, secondary.workArea);
+  host.hideBubble();
+  host.setDisplayProfile('desktop');
+  assert.equal(host.current.window.getBounds().height, desktop.height);
 });
 
 test('renderer failure and late shutdown callbacks cannot position destroyed avatar windows', async t => {
