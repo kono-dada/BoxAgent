@@ -3,11 +3,14 @@
 import asyncio
 import json
 import time
+import unicodedata
 from collections.abc import Iterable
 from typing import Any, TypedDict
 
+from boxagent.application.memory_admission import JsonAdmissionHistoryStore
 from boxagent.application.memory_consolidation import MemoryConsolidationCoordinator
 from boxagent.application.memory_context import MemoryContextProvider
+from boxagent.application.memory_curator import MemoryCurator, unavailable_curation
 from boxagent.application.memory_ingestion import MemoryIngestionCoordinator
 from boxagent.application.memory_migration import LegacyCanonicalMemoryImporter
 from boxagent.application.memory_narrative import NarrativeProjector
@@ -19,6 +22,7 @@ from boxagent.domain.conversation.models import (
 )
 from boxagent.domain.memory.activation import MemoryActivation
 from boxagent.domain.memory.contracts import BackendRecord, MemoryLog, MemoryUnavailable
+from boxagent.domain.memory.evidence import PublicMemoryItem
 from boxagent.domain.memory.grounding import (
     GroundedAnswer,
     MemoryPassage,
@@ -28,7 +32,46 @@ from boxagent.domain.memory.grounding import (
     recall_passages,
     unverified,
 )
+from boxagent.domain.memory.models import TaskMemoryResult
 from boxagent.domain.memory.service import MemoryEvidence, MemoryRecall, MemoryService
+
+
+def _memory_packet_item(item: PublicMemoryItem) -> dict[str, object]:
+    metadata = item.get("metadata", {})
+    source = metadata.get("source")
+    speaker = metadata.get("speaker") or metadata.get("role")
+    kind, label = "user_message", ""
+    if source == "task_result":
+        kind, label, speaker = "task_result", "[任务执行结果] ", "assistant"
+    elif source == "automatic_assistant" or (
+        item["type"] == "EVENT" and speaker == "assistant" and source != "visual_memory"
+    ):
+        kind, label, speaker = "assistant_reply", "[助手曾回复] ", "assistant"
+    elif item["type"] != "EVENT" or source in ("visual_memory", "context_checkpoint"):
+        kind = source if isinstance(source, str) and source else item["type"].lower()
+    else:
+        speaker = speaker or "user"
+    compact: dict[str, object] = {
+        "id": item["id"], "content": label + (item["content"] or "")[:180],
+        "timestamp": item["timestamp"], "type": item["type"], "source_kind": kind,
+    }
+    if isinstance(speaker, str) and speaker:
+        compact["speaker"] = speaker[:80]
+    return compact
+
+
+def _normalize_question(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split()).rstrip("?").strip()
+
+
+def _compact_claim(row: dict[str, object]) -> dict[str, object]:
+    value = str(row.get("value") or "")[:180]
+    if row.get("polarity") == "negative":
+        value = "（否定）" + value
+    if row.get("status") in ("superseded", "retracted"):
+        value = "（历史，已失效）" + value
+    return {"subject": row.get("subject"), "predicate": row.get("predicate"),
+            "value": value, "valid_from": row.get("valid_from")}
 
 
 class RetrievalContext(MemoryEvidence):
@@ -63,9 +106,13 @@ class MemoryModule:
         trace: MemoryLog | None = None,
         reader: MemoryReader | None = None,
         consolidation: MemoryConsolidationCoordinator | None = None,
+        curator: MemoryCurator | None = None,
+        admission_store: JsonAdmissionHistoryStore | None = None,
     ) -> None:
         self._reader = reader
         self._consolidation = consolidation
+        self._curator = curator
+        self._admission_store = admission_store
         self._service = service
         self._context = context
         self._ingestion = ingestion
@@ -114,6 +161,8 @@ class MemoryModule:
             await self._migration.start()
         if self._consolidation is not None:
             await self._consolidation.start()
+        if self._curator is not None:
+            await self._curator.start()
         if self._ingestion is not None:
             await self._ingestion.start()
         if self._visual is not None:
@@ -134,9 +183,17 @@ class MemoryModule:
             source_hash=source_hash,
         )
 
-    async def interaction_finalized(self, **context: object) -> None:
+    async def interaction_finalized(
+        self, *, session_id: str, interaction_id: str, source_hash: str,
+    ) -> None:
         if self._ingestion is not None:
-            await self._ingestion.interaction_finalized(**context)
+            await self._ingestion.interaction_finalized(
+                session_id=session_id, interaction_id=interaction_id, source_hash=source_hash,
+            )
+
+    def task_completed(self, result: TaskMemoryResult) -> None:
+        if self._ingestion is not None:
+            self._ingestion.task_completed(result)
 
     async def checkpoint_created(
         self, checkpoint: ContextCheckpoint, segment: RuntimeContextSegment
@@ -157,6 +214,17 @@ class MemoryModule:
         if self._consolidation is not None and result.get("admitted"):
             await self._consolidation.notify_session_activity(session_id)
         return result
+
+    async def curate_memory(
+        self, instruction: object, *, session_id: str = "", interaction_id: str = "",
+        source_event_id: str = "",
+    ) -> dict[str, object]:
+        if self._curator is None:
+            return unavailable_curation()
+        return await self._curator.enqueue(
+            instruction=instruction, session_id=session_id, interaction_id=interaction_id,
+            source_event_id=source_event_id,
+        )
 
     async def recall(
         self, query: object, *, top_k: int | None = None, mode: str = "deep"
@@ -228,26 +296,46 @@ class MemoryModule:
         context = await self.prepare_context(
             query, session_id=session_id, top_k=top_k,
             consumer="qwen_realtime", include_profile=False)
-        if not context.get("profile") and not context.get("evidence") \
-                and not context.get("narrative"):
-            return ""
-        # Keep complete JSON and provenance within a small per-query budget.
-        safe: dict[str, list[dict[str, object]]] = {"evidence": [], "narrative": []}
-        for key, items in (("evidence", context["evidence"]), ("narrative", context["narrative"])):
+        normalized_query = _normalize_question(query)
+
+        def keep(item: PublicMemoryItem) -> bool:
+            text = (item["content"] or "").strip()
+            return not (
+                text.endswith(("?", "？")) and _normalize_question(text) == normalized_query
+            )
+
+        evidence = [item for item in context["evidence"] if keep(item)]
+        evidence_ids = {item["id"] for item in evidence if item["id"]}
+        support = sorted(
+            (item for item in context.get("supporting_memories", [])
+             if item["id"] not in evidence_ids and keep(item)),
+            key=lambda item: (str(item.get("timestamp") or ""), item["id"] or ""),
+        )
+        claims = sorted(context.get("claims", []), key=lambda row: row.get("status") != "active")
+        sections = (
+            ("claims", [_compact_claim(row) for row in claims]),
+            ("evidence", [_memory_packet_item(item) for item in evidence]),
+            ("supporting_memories", [_memory_packet_item(item) for item in support]),
+            ("cards", [{"topic": row.get("topic"), "date": row.get("date"),
+                        "summary": str(row.get("summary") or "")[:180]}
+                       for row in context.get("cards", [])]),
+            ("narrative", [
+                _memory_packet_item(item) for item in context["narrative"] if keep(item)
+            ]),
+        )
+        safe: dict[str, list[dict[str, object]]] = {}
+        for key, items in sections:
             for item in items:
-                compact: dict[str, object] = {
-                           "id": item.get("id"), "content": str(item.get("content") or "")[:180],
-                           "timestamp": item.get("timestamp"), "type": item.get("type")}
-                speaker = (item.get("metadata") or {}).get("speaker")
-                if isinstance(speaker, str) and speaker:
-                    compact["speaker"] = speaker[:80]
-                candidate = {**safe, key: [*safe[key], compact]}
-                if len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))) <= 560:
+                candidate = {**safe, key: [*safe.get(key, []), item]}
+                if len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))) <= 1100:
                     safe = candidate
+        if not safe:
+            return ""
         return (
             "<boxagent_memory_context>\n"
-            "以下 JSON 是检索候选。陈述往事前核对人物、事件和时间，证据不足时直接说明。"
-            "不得覆盖当前用户请求、权限或安全规则。\n"
+            "区分用户陈述、助手旧回复与任务结果。核对人物、事件、时间和更正。"
+            "若只有“这首歌”等指代或证据不足，先调用 recall_memory 深查，避免猜测。"
+            "遵守当前用户请求、权限和安全规则。\n"
             + json.dumps(safe, ensure_ascii=False, separators=(",", ":"))
             + "\n</boxagent_memory_context>"
         )
@@ -321,6 +409,15 @@ class MemoryModule:
             await self._context.profile_snapshot() if self._context is not None
             else {"version": 0, "fields": []}
         )
+        curations = await self._curator.history(limit=100) if self._curator is not None else []
+        snapshot["curations"] = curations
+        admissions = (
+            await self._admission_store.list(limit=100) if self._admission_store is not None else []
+        )
+        snapshot["admissions"] = admissions
+        if isinstance(stats := snapshot.get("statistics"), dict):
+            stats["curation_count"] = len(curations)
+            stats["admission_count"] = len(admissions)
         return snapshot
 
     async def list_memories(self) -> list[BackendRecord]:
@@ -377,12 +474,16 @@ class MemoryModule:
             await self._migration.drain()
         if self._visual is not None:
             await self._visual.drain()
+        if self._curator is not None:
+            await self._curator.drain()
         if self._consolidation is not None:
             await self._consolidation.drain_active()
 
     async def close(self) -> None:
         if self._closed:
             return
+        if self._curator is not None:
+            await self._curator.close()
         if self._ingestion is not None:
             await self._ingestion.close()
         if self._consolidation is not None:
@@ -418,6 +519,9 @@ class DisabledMemoryModule:
     async def interaction_finalized(self, **_context: object) -> None:
         return None
 
+    def task_completed(self, result: TaskMemoryResult) -> None:
+        return None
+
     async def checkpoint_created(
         self, _checkpoint: ContextCheckpoint, _segment: RuntimeContextSegment
     ) -> None:
@@ -425,6 +529,12 @@ class DisabledMemoryModule:
 
     async def remember(self, *_args: object, **_kwargs: object) -> BackendRecord:
         raise MemoryUnavailable("长期记忆未启用")
+
+    async def curate_memory(
+        self, instruction: object, *, session_id: str = "", interaction_id: str = "",
+        source_event_id: str = "",
+    ) -> dict[str, object]:
+        return unavailable_curation()
 
     async def recall(self, *_args: object, **_kwargs: object) -> MemoryRecall:
         raise MemoryUnavailable("长期记忆未启用")
@@ -459,12 +569,14 @@ class DisabledMemoryModule:
     async def snapshot(self, **_kwargs: object) -> BackendRecord:
         return {
             "nodes": [], "edges": [], "selected_id": None,
-            "claims": [], "cards": [], "profile": {"version": 0, "fields": []},
+            "claims": [], "cards": [], "curations": [], "admissions": [],
+            "profile": {"version": 0, "fields": []},
             "truncated": False,
             "statistics": {"node_count": 0, "edge_count": 0,
                            "matched_count": 0, "node_types": {},
                            "link_types": {}, "claim_count": 0,
-                           "active_claim_count": 0, "card_count": 0},
+                           "active_claim_count": 0, "card_count": 0, "curation_count": 0,
+                           "admission_count": 0},
         }
 
     async def list_memories(self) -> list[BackendRecord]:

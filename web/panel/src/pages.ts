@@ -56,6 +56,13 @@ const definitions = {
     search: '',
     footnote: '退出伙伴会关闭桌宠和 Engine；面板可单独关闭。',
   },
+  wechat: {
+    title: '微信连接',
+    eyebrow: 'SETTINGS / WECHAT',
+    description: '启用微信、查看监听状态和运行连接检查。',
+    search: '',
+    footnote: '',
+  },
   context: {
     title: '有效上下文',
     eyebrow: 'CONTEXT',
@@ -87,7 +94,7 @@ const definitions = {
 };
 
 export type View = keyof typeof definitions;
-export const settingViews = new Set<View>(['settings', 'appearance', 'persona', 'controls', 'errors', 'interface']);
+export const settingViews = new Set<View>(['settings', 'appearance', 'persona', 'controls', 'wechat', 'errors', 'interface']);
 export const globalViews = new Set<View>([
   'memory',
   'errors',
@@ -95,6 +102,7 @@ export const globalViews = new Set<View>([
   'persona',
   'skills',
   'controls',
+  'wechat',
   'settings',
   'interface',
 ]);

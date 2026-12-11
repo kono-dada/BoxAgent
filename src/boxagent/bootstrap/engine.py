@@ -23,6 +23,8 @@ from boxagent.application.assistant import BoxAgentApplication, RuntimeResource
 from boxagent.application.context_checkpoint import ContextCheckpointCoordinator
 from boxagent.application.culture_learning import CultureLearningService
 from boxagent.application.lol_companion import LolCompanion
+from boxagent.application.memory_admission import AdmissionRecord
+from boxagent.application.memory_curator import CurationRecord
 from boxagent.application.skill_authoring import SkillAuthoringService
 from boxagent.bootstrap.memory import create_memory_module
 from boxagent.bootstrap.settings import Settings, load_settings, read_optional_setting
@@ -53,6 +55,7 @@ from boxagent.infrastructure.environment import LocalSystemEnvironmentProvider
 from boxagent.infrastructure.games.data_dragon import DataDragonKnowledge
 from boxagent.infrastructure.games.lol import LolLiveClient
 from boxagent.infrastructure.perception import WindowSummary
+from boxagent.infrastructure.perception.windows import WindowInfo
 from boxagent.infrastructure.persistence import (
     JsonlSessionStore,
     JsonNotificationRepository,
@@ -95,16 +98,23 @@ def create_agent_runtime_registry(app_settings: Settings) -> AgentRuntimeRegistr
     )
 
 
+_LOL_LIVE_STATUSES = frozenset({"active", "voice_waiting"})
+
+
+def screen_capture_window(state: Snapshot) -> WindowInfo | None:
+    from boxagent.infrastructure.perception import focused_window
+    from boxagent.infrastructure.perception.qwen_mlx import lol_capture_window
+
+    if not state.lol_companion_enabled:
+        return focused_window()
+    return lol_capture_window() if state.lol_companion_status in _LOL_LIVE_STATUSES else None
+
+
 def current_screen_reference(state: Snapshot) -> str:
     if not state.context_enabled or not state.context_text \
             or not 0 <= time.time() - state.context_at <= 45:
         return ""
-    from boxagent.infrastructure.perception import focused_window
-    window = focused_window()
-    if state.lol_companion_enabled and (
-        not window or window["app"].casefold() != "league of legends"
-    ):
-        return ""
+    window = screen_capture_window(state)
     if not window or window["app"] != state.context_app \
             or window["id"] != state.context_window_id:
         return ""
@@ -400,6 +410,20 @@ def create_application(
             "activation": activation,
         })
 
+    def publish_curation(record: CurationRecord) -> None:
+        publish({
+            "type": "memory.curation",
+            "occurred_at": record["updated_at"],
+            "curation": record,
+        })
+
+    def publish_admission(record: AdmissionRecord) -> None:
+        publish({
+            "type": "memory.admission",
+            "occurred_at": record["occurred_at"],
+            "admission": record,
+        })
+
     memory = create_memory_module(
         app_settings=app_settings,
         conversation_store=conversation_store,
@@ -409,6 +433,8 @@ def create_application(
         log=memory_log,
         backend_override=memory_backend,
         on_activation=publish_activation,
+        on_curation=publish_curation,
+        on_admission=publish_admission,
     )
     checkpoint_coordinator = ContextCheckpointCoordinator(
         conversation_store,
@@ -523,6 +549,13 @@ def create_application(
             character_budget=app_settings.qwen_history_character_budget,
         ),
     )
+    if sys.platform == "darwin":
+        from boxagent.application.wechat.diagnostics import WeChatDiagnostics
+        from boxagent.bootstrap.wechat_onboarding import diagnose_connection
+
+        application.wechat_diagnostics = WeChatDiagnostics(
+            partial(diagnose_connection, app_settings),
+        )
     game_enabled = sys.platform == "darwin" and app_settings.game_companion_enabled
     game_entry_inbox = None
     if app_settings.wechat_enabled or game_enabled:
@@ -561,12 +594,13 @@ def create_application(
         max_size=context_size,
         workspace=app_settings.root,
         python=app_settings.perception_python,
-        worker_script=app_settings.root / "scripts/window_summary_worker.py",
         log_path=app_settings.log_dir / "context-worker.log",
         vision_bundle=app_settings.vision_bundle if sys.platform == "darwin" else None,
-        window_allowed=lambda window: (
-            not application.state.lol_companion_enabled
-            or window["app"].casefold() == "league of legends"),
+        window_for_capture=lambda: screen_capture_window(application.state),
+        timing_log_path=(
+            app_settings.log_dir / "screen-summary-timing.jsonl"
+            if sys.platform == "darwin" else None
+        ),
     )
     from boxagent.bootstrap.memory import configure_visual_memory
 
@@ -583,6 +617,7 @@ def create_application(
         return application.interaction_service.schedule_lol(moment.line, still_current, present)
 
     def publish_lol(status: str, text: str) -> None:
+        was_live = application.state.lol_companion_status in _LOL_LIVE_STATUSES
         if status == "active" and not application.interaction_service.is_connected:
             status = "voice_waiting"
             text = (
@@ -596,6 +631,8 @@ def create_application(
             lol_companion_status=status,
             lol_companion_text=text,
         )
+        if not was_live and status in _LOL_LIVE_STATUSES and application.state.context_enabled:
+            observer.request_observation()
 
     lol_client = LolLiveClient()
     application.lol_companion = LolCompanion(

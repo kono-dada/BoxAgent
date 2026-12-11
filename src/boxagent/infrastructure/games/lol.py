@@ -62,12 +62,13 @@ def parse_lol_snapshot(value: object) -> LolSnapshot | None:
             if alias:
                 aliases.setdefault(alias, set()).add(index)
 
-    def actor(value: object) -> str:
+    def player_row(value: object) -> dict[str, object]:
         owners = aliases.get(_text(value), set())
-        if len(owners) != 1:
-            return ""
-        owner = rows[next(iter(owners))]
-        return _text(owner.get("riotId")) or _text(owner.get("summonerName"))
+        return rows[next(iter(owners))] if len(owners) == 1 else {}
+
+    def actor(row: dict[str, object]) -> str:
+        return _text(row.get("riotId")) or _text(row.get("summonerName"))
+
     stats = _object(active.get("championStats"))
     scores = _object(selected.get("scores"))
     raw_events = _object(root.get("events")).get("Events")
@@ -78,19 +79,27 @@ def parse_lol_snapshot(value: object) -> LolSnapshot | None:
             event_id, at = _integer(event.get("EventID")), _number(event.get("EventTime"))
             name = _text(event.get("EventName"))
             if event_id is not None and at is not None and name:
+                killer = player_row(event.get("KillerName"))
+                victim = player_row(event.get("VictimName"))
+                stolen = event.get("Stolen")
                 events.append(
                     LolEvent(
                         event_id,
                         name,
                         at,
-                        actor(event.get("KillerName")),
-                        actor(event.get("VictimName")),
+                        actor(killer),
+                        actor(victim),
                         _text(event.get("Result")),
                         _text(event.get("KillerName")),
                         _text(event.get("VictimName")),
                         multikill_count=_integer(event.get("KillStreak"))
                         if name == "Multikill"
                         else None,
+                        victim_champion=_text(victim.get("championName"))[:40],
+                        killer_team=_text(event.get("AcingTeam")) if name == "Ace"
+                        else _text(killer.get("team")),
+                        objective=_text(event.get("DragonType")),
+                        stolen=stolen is True or _text(stolen).casefold() == "true",
                     )
                 )
     return LolSnapshot(
@@ -104,6 +113,7 @@ def parse_lol_snapshot(value: object) -> LolSnapshot | None:
         _integer(scores.get("deaths")),
         _integer(scores.get("assists")),
         tuple(sorted(events, key=lambda e: e.event_id)),
+        _text(selected.get("team")),
     )
 
 

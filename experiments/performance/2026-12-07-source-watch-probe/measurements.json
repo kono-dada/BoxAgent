@@ -1,0 +1,36 @@
+{
+  "date": "2026-12-07",
+  "timezone": "Asia/Shanghai",
+  "revision": "3951d29",
+  "component": "EngineBridge._source_snapshot",
+  "method": "One warm-up, 16 same-checkout standalone calls without profiling, then one call counting Python C API invocations.",
+  "conditions": "Same desktop worktree, BoxAgent running, background system activity; filesystem cache warm.",
+  "valid_live_scenario_baseline": false,
+  "tracked_paths": 267,
+  "configured_sleep_seconds_between_scans": 0.75,
+  "scan_time_ms": [
+    3.352,
+    3.639,
+    3.548,
+    3.307,
+    3.235,
+    3.264,
+    3.275,
+    3.439,
+    3.278,
+    3.23,
+    3.279,
+    3.231,
+    3.353,
+    3.273,
+    3.332,
+    3.276
+  ],
+  "median_scan_time_ms": 3.279,
+  "python_c_api_calls_in_one_scan": {
+    "stat": 272,
+    "scandir": 166,
+    "open": 0
+  },
+  "limitations": "Isolated call counts and elapsed times. Excludes kernel metadata calls inside Python, other file operations in the live process, power, and event logging."
+}

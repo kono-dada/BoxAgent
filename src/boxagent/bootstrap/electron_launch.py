@@ -6,9 +6,11 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from boxagent.bootstrap.settings import Settings
+from boxagent.infrastructure.runtimes.codex.app_server import resolve_codex_runtime
 
 
 def _launch_macos(executable: Path, panel: Path, environment: dict[str, str]) -> int:
@@ -70,9 +72,10 @@ def run_electron(settings: Settings, arguments: list[str]) -> int:
         / "node_modules/electron/dist"
         / ("electron.exe" if sys.platform == "win32" else "Electron.app/Contents/MacOS/Electron")
     )
-    if not executable.is_file() or not all(
+    renderer_ready = bool(os.environ.get("VITE_DEV_SERVER_URL", "").strip()) or all(
         (panel / "dist" / name).is_file() for name in ("index.html", "companion.html", "pet.html")
-    ):
+    )
+    if not executable.is_file() or not renderer_ready:
         raise RuntimeError(
             "请先运行 scripts/install.ps1（Windows）或 ./scripts/install.sh（macOS）安装并构建 "
             "Electron 桌宠。"
@@ -90,6 +93,10 @@ def run_electron(settings: Settings, arguments: list[str]) -> int:
     environment = {**os.environ, "BOXAGENT_DATA_DIR": str(settings.data_dir),
                    "BOXAGENT_DESKTOP_PYTHON": sys.executable,
                    "BOXAGENT_DESKTOP_ARGS": json.dumps(arguments)}
+    if not environment.get("BOXAGENT_CODEX_BIN"):
+        # Task execution is optional at desktop startup.
+        with suppress(RuntimeError):
+            environment["BOXAGENT_CODEX_BIN"] = str(resolve_codex_runtime(settings.root))
     if sys.platform == "darwin":
         return _launch_macos(executable, panel, environment)
     child = subprocess.Popen([str(executable), str(panel), "--desktop"], cwd=settings.root,

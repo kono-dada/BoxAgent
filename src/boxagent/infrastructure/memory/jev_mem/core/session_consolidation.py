@@ -119,7 +119,7 @@ def session_key_for_node(node: object) -> tuple[str, str] | None:
         isinstance(node, EventNode)
         and node.node_type == NodeType.EVENT
         and node.attributes.get("source_episode_status") != "pending"
-        and node.attributes.get("source") != "visual_memory"
+        and node.attributes.get("source") not in {"visual_memory", "automatic_assistant", "task_result"}
         and (session_id := _session_id(node.attributes))
     ):
         return node_scope(node.attributes), session_id
@@ -608,16 +608,13 @@ def apply_consolidation_plan(
             claim = claim_store.upsert_claim(scope=scope, recorded_at=recorded_at, **claim_input)
             if claim_store.revision != before:
                 claims.add(claim.claim_id)
-        for card_input in validated.cards:
-            before = claim_store.revision
-            card = claim_store.upsert_topic_card(
-                scope=scope,
-                session_id=plan.session_id,
-                recorded_at=recorded_at,
-                **card_input,
+        if validated.cards:
+            previous = claim_store.cards
+            next_cards = claim_store.replace_session_topic_cards(
+                scope=scope, session_id=plan.session_id,
+                cards=validated.cards, recorded_at=recorded_at,
             )
-            if claim_store.revision != before:
-                cards.add(card.card_id)
+            cards.update(card.card_id for card in next_cards if previous.get(card.card_id) != card)
         tx.changed = bool(changed or encoded or remove or add)
     system.query_engine.node_index = builder.node_index
     return ConsolidationSummary(

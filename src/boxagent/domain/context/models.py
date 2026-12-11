@@ -6,9 +6,12 @@ generation: entries before it stay in the timeline but leave the current
 composition.
 """
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Self, TypedDict
+
+from boxagent.domain.context.estimate import estimate_tokens
 
 LEDGER_VERSION = 1
 
@@ -37,6 +40,9 @@ SURFACE_TYPES = frozenset({
     "tool/call", "tool/result", "request/header",
 })
 PREVIEW_CHARS = 160
+_REFERENCE_START = "<boxagent_query_reference>\n"
+_REFERENCE_END = "\n</boxagent_query_reference>"
+_REFERENCE_FIELDS = ("memory", "environment", "intent", "screen", "game")
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,17 @@ class _CompositionRow(TypedDict):
     percent: float
 
 
+class _ReferencePart(TypedDict):
+    category: str
+    tokens: int
+    preview: str
+
+
+class _ReferencePacket(TypedDict):
+    entry: _Entry
+    parts: list[_ReferencePart]
+
+
 @dataclass
 class _Turn:
     channel: str
@@ -139,11 +156,33 @@ class _RequestRow(TypedDict):
     estimated: bool
 
 
-def _entry(event: LedgerEvent) -> _Entry:
-    content = str(event.data.get("content") or "")
+def _preview(content: str) -> str:
     preview = content.replace("\n", " ").strip()
-    if len(preview) > PREVIEW_CHARS:
-        preview = preview[:PREVIEW_CHARS] + "…"
+    return preview if len(preview) <= PREVIEW_CHARS else preview[:PREVIEW_CHARS] + "…"
+
+
+def reference_fields(content: str) -> dict[str, object]:
+    """Read the host's optional sections from a recorded reference item."""
+    if content.startswith("<boxagent_culture_reference>"):
+        content = content.partition("</boxagent_culture_reference>")[2].lstrip()
+    if not content.startswith(_REFERENCE_START) or not content.endswith(_REFERENCE_END):
+        return {}
+    _, separator, body = content[len(_REFERENCE_START):-len(_REFERENCE_END)].partition("\n")
+    if not separator:
+        return {}
+    try:
+        payload: object = json.loads(body)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return {
+        key: value for key in _REFERENCE_FIELDS if (value := payload.get(key))
+        and isinstance(value, dict if key == "intent" else str)
+    }
+
+
+def _entry(event: LedgerEvent) -> _Entry:
     category = event.data.get("category") or "system_other"
     return {
         "seq": event.seq,
@@ -154,8 +193,31 @@ def _entry(event: LedgerEvent) -> _Entry:
         "role": event.data.get("role", ""),
         "chars": int(event.data.get("chars") or 0),
         "tokens": int(event.data.get("tokens") or 0),
-        "preview": preview,
+        "preview": _preview(str(event.data.get("content") or "")),
     }
+
+
+def _reference_packets(events: Iterable[LedgerEvent]) -> dict[int, _ReferencePacket]:
+    packets: dict[int, _ReferencePacket] = {}
+    for event in events:
+        if event.type != "system/message" or event.data.get("category") not in {
+            "reference", "system_other",
+        }:
+            continue
+        fields = reference_fields(str(event.data.get("content") or ""))
+        if not fields:
+            continue
+        parts: list[_ReferencePart] = []
+        for key, value in fields.items():
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            parts.append({
+                "category": key, "tokens": estimate_tokens(encoded),
+                "preview": _preview(value if isinstance(value, str) else encoded),
+            })
+        entry = _entry(event)
+        if sum(part["tokens"] for part in parts) <= entry["tokens"]:
+            packets[event.seq] = {"entry": entry, "parts": parts}
+    return packets
 
 
 def _composition(entries: Sequence[_Entry]) -> list[_CompositionRow]:
@@ -291,6 +353,7 @@ def project_context(session_id: str, events: Iterable[LedgerEvent]) -> dict[str,
         "composition": composition,
         "entries": entries,
         "provider_entries": provider_entries,
+        "reference_packets": _reference_packets(current),
         "requests": requests,
         "expired_count": len(expired),
         "delete_ack_count": len(deleted),

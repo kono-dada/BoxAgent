@@ -185,6 +185,22 @@ class LolBoundaryTests(unittest.TestCase):
         self.assertEqual(moment.name, "三杀")
         self.assertIn("三杀", moment.line)
 
+    def test_pentakill_is_not_filtered_after_recent_quad_or_end(self) -> None:
+        policy = LolCompanionPolicy()
+        policy.observe(game(), 0)
+        quad = LolEvent(1, "Multikill", 121, killer="player", multikill_count=4)
+        moment = policy.observe(game(121, events=(quad,)), 21)
+        assert moment is not None
+        policy.delivered(moment, 21)
+        penta = LolEvent(2, "Multikill", 123, killer="player", multikill_count=5)
+        ace = LolEvent(3, "Ace", 123, killer_team="ORDER")
+        end = LolEvent(4, "GameEnd", 123, result="Win")
+        moment = policy.observe(game(123, team="ORDER", events=(quad, penta, ace, end)), 23)
+        assert moment is not None
+        self.assertEqual(moment.name, "五杀")
+        self.assertTrue(moment.highlight)
+        self.assertIsNone(policy.observe(game(124, events=(quad, penta, ace, end)), 24))
+
     def test_inhibitor_and_match_end_have_separate_announcements(self) -> None:
         policy = LolCompanionPolicy()
         policy.observe(game(), 0)
@@ -201,6 +217,46 @@ class LolBoundaryTests(unittest.TestCase):
         self.assertEqual(moment.name, "对局结束")
         self.assertTrue(policy.ended)
         self.assertIn("赢", moment.line)
+
+    def test_ordinary_kill_lines_rotate_on_playback_and_use_known_champion(self) -> None:
+        policy = LolCompanionPolicy()
+        policy.observe(game(), 0)
+        lines = []
+        for at, event_id in ((150, 1), (200, 2), (250, 3)):
+            event = LolEvent(event_id, "ChampionKill", at, killer="player", victim_champion="安妮")
+            moment = policy.observe(game(at, events=(event,)), at)
+            assert moment is not None
+            lines.append(moment.line)
+            policy.delivered(moment, at)
+        self.assertIn("安妮", lines[0])
+        self.assertEqual(len(set(lines)), 3)
+
+    def test_objectives_and_ace_use_only_confirmed_team_facts(self) -> None:
+        value = payload()
+        value["activePlayer"]["championStats"]["currentHealth"] = 800
+        value["allPlayers"][0]["team"] = "ORDER"
+        value["allPlayers"].append({"riotId": "opponent", "team": "CHAOS"})
+        policy = LolCompanionPolicy()
+        policy.observe(game(), 0)
+        for event_id, (kind, data, expected) in enumerate((
+            ("HeraldKill", {"KillerName": "player"}, "我们拿下峡谷先锋了。"),
+            ("BaronKill", {"KillerName": "opponent", "Stolen": "True"}, "对面抢到大龙了。"),
+            ("DragonKill", {"KillerName": "unknown", "DragonType": "Elder"}, "远古龙被击杀了。"),
+            ("Ace", {"AcingTeam": "ORDER"}, "对面团灭了，这波打得漂亮！"),
+            ("Ace", {"AcingTeam": "CHAOS"}, "这波我们团灭了，先等队友复活。"),
+        ), start=1):
+            with self.subTest(kind=kind, data=data):
+                at = 100 + event_id * 50
+                value["gameData"]["gameTime"] = at
+                value["events"]["Events"] = [
+                    {"EventName": kind, "EventID": event_id, "EventTime": at - 1, **data}
+                ]
+                snapshot = parse_lol_snapshot(value)
+                assert snapshot is not None
+                moment = policy.observe(snapshot, at)
+                assert moment is not None
+                self.assertEqual(moment.line, expected)
+                policy.delivered(moment, at)
 
     def test_low_health_crossing_unknown_and_match_reset(self) -> None:
         policy = LolCompanionPolicy()
@@ -323,6 +379,50 @@ class LolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             started()
             self.assertEqual(policy.last_spoken, 104.0)
             self.assertFalse(current())
+        await monitor.close()
+
+    async def test_pentakill_survives_recent_comment_and_short_playback_delay(self) -> None:
+        announce = Mock(return_value=True)
+        read = Mock(return_value=LolRead("ready", game()))
+        monitor = LolCompanion(read, LolCompanionPolicy(), announce, Mock())
+        monitor.enabled = True
+        with patch("boxagent.application.lol_companion.time") as clock:
+            clock.monotonic.return_value = 100.0
+            await monitor.poll()
+            announce.call_args.args[-1]()
+            clock.monotonic.return_value = 125.0
+            read.return_value = LolRead("ready", game(125, events=(
+                LolEvent(1, "ChampionKill", 124, killer="player"),
+            )))
+            await monitor.poll()
+            _, old_current, old_started = announce.call_args.args
+            self.assertTrue(old_current())
+
+            clock.monotonic.return_value = 127.0
+            read.return_value = LolRead("ready", game(127, events=(
+                LolEvent(2, "Multikill", 126, killer="player", multikill_count=4),
+                LolEvent(3, "Multikill", 127, killer="player", multikill_count=5),
+            )))
+            await monitor.poll()
+            moment, current, started = announce.call_args.args
+            self.assertEqual(moment.name, "五杀")
+            self.assertFalse(old_current())
+            # A playback acknowledgment racing with the replacement must not clear it.
+            old_started()
+            self.assertTrue(current())
+
+            clock.monotonic.return_value = 131.0
+            read.return_value = LolRead("ready", game(131, health=0, events=(
+                LolEvent(4, "ChampionKill", 131, victim="player"),
+            )))
+            await monitor.poll()
+            self.assertEqual(announce.call_count, 3)
+            self.assertTrue(current())
+            started()
+            self.assertFalse(current())
+            self.assertEqual(monitor.policy.spoken["五杀"], 131.0)
+            await monitor.poll()
+            self.assertEqual(announce.call_count, 3)
         await monitor.close()
 
     async def test_engine_toggle_and_application_shutdown_own_monitor(self) -> None:

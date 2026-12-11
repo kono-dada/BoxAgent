@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from boxagent.core.paths import RESOURCE_ROOT, SOURCE_ROOT
+from boxagent.domain.wechat.contracts import OperationRejected
 from boxagent.infrastructure.darwin.mach_reader import MachReader
 from boxagent.infrastructure.wechat._private import object_json, private_dir, write_json
 from boxagent.infrastructure.wechat.probe import Snapshot, discover
@@ -20,6 +21,14 @@ from boxagent.infrastructure.wechat.probe import Snapshot, discover
 
 class ExecutionError(RuntimeError):
     """Native evaluation failed. A side-effecting call may have an unknown outcome."""
+
+
+class NativeExecutorStartupFailed(OperationRejected):
+    """LLDB exited before entering the native worker."""
+
+
+_WORKER_READY = "BOXAGENT_WECHAT_EXECUTOR_READY"
+
 
 class ExpressionExecutor(Protocol):
     def base_address(self) -> int: ...
@@ -195,14 +204,28 @@ class LLDBExecutor:
             context = directory / "context.json"
             write_json(context, {"snapshot": self._snapshot.json(), "expressions": expressions})
             root = SOURCE_ROOT
-            command = ("script import sys; sys.path.insert(0," + repr(str(root)) + "); "
-                       "from boxagent.infrastructure.wechat.executor import execute_file; "
-                       "execute_file(lldb.debugger," + repr(str(context)) + ")")
+            script = (
+                "import sys, traceback\n"
+                f"sys.path.insert(0, {str(root)!r})\n"
+                "try:\n"
+                "    from boxagent.infrastructure.wechat.executor import execute_file\n"
+                "except Exception:\n"
+                "    traceback.print_exc()\n"
+                "else:\n"
+                f"    print({_WORKER_READY!r}, flush=True)\n"
+                f"    execute_file(lldb.debugger, {str(context)!r})"
+            )
+            command = f"script exec({script!r})"
             fd = os.open(directory / "executor.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "w") as log:
-                process = subprocess.Popen([self.lldb, "--no-lldbinit", "--batch", "-o", command],
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                    pass_fds=(lease,), start_new_session=True)
+                try:
+                    process = subprocess.Popen(
+                        [self.lldb, "--no-lldbinit", "--batch", "-o", command],
+                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                        pass_fds=(lease,), start_new_session=True,
+                    )
+                except OSError as error:
+                    raise NativeExecutorStartupFailed("Could not start LLDB") from error
                 try:
                     process.wait(timeout=self.timeout)
                 except (subprocess.TimeoutExpired, KeyboardInterrupt) as interrupted:
@@ -218,6 +241,9 @@ class LLDBExecutor:
                     ) from interrupted
             result = directory / "result.json"
             if not result.exists():
+                with (directory / "executor.log").open(encoding="utf-8", errors="replace") as log:
+                    if not any(line.rstrip() == _WORKER_READY for line in log):
+                        raise NativeExecutorStartupFailed("LLDB did not load the native worker")
                 raise ExecutionError("Native worker produced no result; see private executor.log")
             report = object_json(result)
             if report.get("error") or report.get("detached") is not True:

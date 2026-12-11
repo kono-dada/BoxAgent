@@ -2,7 +2,7 @@
   "write_enabled": true,
   "read_enabled": true,
   "use_claims_and_cards": true,
-  "admission_enabled": false,
+  "admission_enabled": true,
   "jev_mock": false,
   "jev_model": "jev-latest",
   "timeout_seconds": 3.0,

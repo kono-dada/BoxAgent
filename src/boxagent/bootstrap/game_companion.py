@@ -32,7 +32,6 @@ def install_game_companion(
         model=settings.perception_model,
         workspace=settings.root,
         python=settings.perception_python,
-        worker_script=settings.root / "scripts/window_summary_worker.py",
         log_path=settings.log_dir / "game-vision-worker.log",
         vision_bundle=settings.vision_bundle,
     )

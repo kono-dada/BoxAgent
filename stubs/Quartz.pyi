@@ -6,6 +6,7 @@ kCGNullWindowID: int
 kCGWindowListExcludeDesktopElements: int
 kCGWindowListOptionOnScreenOnly: int
 kCGScreenSaverWindowLevelKey: int
+kCGErrorSuccess: int
 
 class _WindowBounds(TypedDict):
     X: float
@@ -26,3 +27,21 @@ def CGWindowListCopyWindowInfo(
 ) -> Sequence[_WindowDescription] | None: ...
 def CGShieldingWindowLevel() -> int: ...
 def CGWindowLevelForKey(key: int, /) -> int: ...
+
+class _DisplayOrigin:
+    x: float
+    y: float
+
+class _DisplaySize:
+    width: float
+    height: float
+
+class _DisplayBounds:
+    origin: _DisplayOrigin
+    size: _DisplaySize
+
+def CGGetActiveDisplayList(
+    max_displays: int, active_displays: None, display_count: None, /
+) -> tuple[int, Sequence[int], int]: ...
+def CGDisplayIsCaptured(display: int, /) -> bool: ...
+def CGDisplayBounds(display: int, /) -> _DisplayBounds: ...

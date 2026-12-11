@@ -799,6 +799,15 @@ Answer (concise, direct):"""
 
         return answer
 
+    def _attributed_text(self, node: Any) -> str:
+        content = self._get_original_text(node)
+        source = (getattr(node, "attributes", {}) or {}).get("source")
+        if source == "task_result":
+            return f"[任务执行结果] {content}"
+        if source == "automatic_assistant":
+            return f"[助手曾回复] {content}"
+        return content
+
     def format_context_for_qa(self, nodes: List[Any], question: str, session_nodes: List[Any] = None) -> str:
         """
         Format retrieved nodes into context for QA.
@@ -855,14 +864,15 @@ Answer (concise, direct):"""
                     blocks.append((min(ranks), current))
             ordered = [node for _, block in sorted(blocks, key=lambda block: block[0]) for node in block]
             for i, node in enumerate(ordered, 1):
-                content = self._get_original_text(node)
+                content = self._attributed_text(node)
                 attributes = getattr(node, 'attributes', {})
                 speaker = attributes.get('speaker', 'unknown')
                 dialogue = attributes.get('dia_id', node.node_id)
-                date = temporal_parser.normalize_date_format(node.timestamp) if node.timestamp else 'unknown'
+                occurred_at = getattr(node, "timestamp", None) or getattr(node, "start_timestamp", None)
+                date = temporal_parser.normalize_date_format(occurred_at) if occurred_at else "unknown"
                 context_parts.append(f"\n{i}. [Dialogue: {dialogue}] [Conversation: {date}] "
                                      f"[Speaker: {speaker}] {content}")
-                references = temporal_parser.describe_references(content, node.timestamp)
+                references = temporal_parser.describe_references(content, occurred_at)
                 if references:
                     hints = '; '.join(f"{r['original']!r} → {r['normalized']} ({r['precision']} precision)"
                                       for r in references)
@@ -873,11 +883,12 @@ Answer (concise, direct):"""
             # Keep first-person statements attributable and relative dates anchored.
             context_parts.append("Full memories for multi-hop reasoning (ranked by relevance):")
             for i, node in enumerate(nodes, 1):
-                content = self._get_original_text(node)
+                content = self._attributed_text(node)
                 attributes = getattr(node, "attributes", {})
                 speaker = attributes.get("speaker", "unknown")
                 dialogue = attributes.get("dia_id", node.node_id)
-                date = node.timestamp.strftime("%d %B %Y") if node.timestamp else "unknown"
+                occurred_at = getattr(node, "timestamp", None) or getattr(node, "start_timestamp", None)
+                date = occurred_at.strftime("%d %B %Y") if occurred_at else "unknown"
                 enrichment = self._get_semantic_enrichment(node)
                 context_parts.append(f"\n{i}. [Dialogue: {dialogue}] [Conversation: {date}] "
                                      f"[Speaker: {speaker}] {content}{enrichment}")
@@ -890,7 +901,7 @@ Answer (concise, direct):"""
             # Special formatting for top nodes
             for i, node in enumerate(nodes, 1):  # Use all retrieved nodes (includes Q&A pairs)
                 # Handle both EventNode and EpisodeNode
-                content = self._get_original_text(node)
+                content = self._attributed_text(node)
 
                 # Include speaker information if available
                 speaker = ""
@@ -912,8 +923,9 @@ Answer (concise, direct):"""
                 # Add semantic enrichment after main content
                 enrichment = self._get_semantic_enrichment(node)
 
-                if hasattr(node, 'timestamp') and node.timestamp:
-                    date_str = node.timestamp.strftime('%d %B %Y')
+                occurred_at = getattr(node, "timestamp", None) or getattr(node, "start_timestamp", None)
+                if occurred_at:
+                    date_str = occurred_at.strftime('%d %B %Y')
                     context_parts.append(f"\n{i}. {relevance_marker}[{date_str}] {speaker}{content}{enrichment}")
                 else:
                     context_parts.append(f"\n{i}. {relevance_marker}{speaker}{content}{enrichment}")

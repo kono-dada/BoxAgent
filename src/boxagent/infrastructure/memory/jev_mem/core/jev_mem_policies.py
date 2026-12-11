@@ -1,9 +1,11 @@
 """Typed System-One decisions; graph nodes and edges remain MAGMA objects."""
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
 from .entity_extraction import normalize_speaker_name, speaker_names_for_node
@@ -174,6 +176,69 @@ def find_candidates(
     return [candidate for _, candidate in scored[:top_k]]
 
 
+_ASSISTANT_ACK = re.compile(
+    r"(?:好的?|收到|没问题|了解|明白|谢谢|嗯+|知道了|ok(?:ay)?|got it|sure|understood|thanks)"
+    r"(?:[\s，,。.!！]*(?:啊|呀|了|的|好的|收到|谢谢|thanks))*[\s。.!！]*",
+    re.IGNORECASE,
+)
+_ASSISTANT_UNCERTAIN = re.compile(
+    r"(?:我(?:也|还|暂时)?(?:不确定|无法确认|不能确认|猜|没法确认|无法帮|不能帮)|"
+    r"无法确认|不能确定|暂时找不到|暂时无法|未经验证|(?:很有)?可能(?:是|会|已经)|大概(?:是|在|有)|"
+    r"^(?:抱歉[，,：: ]*)?(?:可能|大概|也许)|(?:执行|请求|连接)(?:失败|超时)|"
+    r"请稍后(?:再试|重试)|i(?:'m| am) not sure|i (?:guess|cannot confirm|can't confirm|cannot help|can't help)|"
+    r"^(?:probably|possibly|maybe)\b|unable to (?:verify|confirm)|please try again)",
+    re.IGNORECASE,
+)
+
+
+def assistant_local_rejection(reply: str, user_text: str) -> str:
+    clean = unicodedata.normalize("NFKC", reply).strip()
+    if _ASSISTANT_ACK.fullmatch(clean):
+        return "assistant_chitchat"
+    if _ASSISTANT_UNCERTAIN.search(clean):
+        return "assistant_uncertain"
+    content = re.sub(r"[^\w]", "", clean.casefold())
+    normalized_user = unicodedata.normalize("NFKC", user_text)
+    user = re.sub(r"[^\w]", "", normalized_user.casefold())
+    if not content:
+        return "assistant_low_value"
+    if content == user or (
+        min(len(content), len(user)) >= 12
+        and re.findall(r"\d+", clean) == re.findall(r"\d+", normalized_user)
+        and abs(len(content) - len(user)) <= max(len(content), len(user)) * 0.10
+        and SequenceMatcher(None, content, user).ratio() >= 0.94
+    ):
+        return "assistant_redundant"
+    if len(content) < 4:
+        return "assistant_low_value"
+    return ""
+
+
+@dataclass(frozen=True)
+class AssistantAdmission:
+    grounded: float
+    future_utility: float
+    substantive: float
+    chitchat: float
+    uncertain: float
+    redundancy: float
+
+    @property
+    def score(self) -> float:
+        return min(self.grounded, self.future_utility, self.substantive)
+
+    @property
+    def reason(self) -> str:
+        for score, reason in (
+            (self.chitchat, "assistant_chitchat"),
+            (self.uncertain, "assistant_uncertain"),
+            (self.redundancy, "assistant_redundant"),
+        ):
+            if score >= 0.50:
+                return reason
+        return "assistant_admitted" if self.score >= 0.75 else "assistant_gate_rejected"
+
+
 class WritePolicy:
     def __init__(self, client: "JevClient", config: "JevMemConfig") -> None:
         self.client = client
@@ -188,6 +253,21 @@ class WritePolicy:
                 preference=0.9 if any(w in content.lower() for w in (
                     "prefer", "like", "favorite", "喜欢", "偏好", "不吃", "不要")) else 0.1))
         return MemoryTypeScores(**result.values) if result is not None else None
+
+    def assess_assistant(self, content: str, user_text: str) -> AssistantAdmission | None:
+        from .jev_questions import assistant_observation_questions
+
+        result = self.client.evaluate(
+            "assistant_observation", {"observation": content, "user_text": user_text},
+            assistant_observation_questions(),
+            mock_values={"grounded": 0.9, "future_utility": 0.9, "substantive": 0.9,
+                         "chitchat": 0.0, "uncertain": 0.0, "redundancy": 0.0},
+        )
+        if result is None:
+            return None
+        return AssistantAdmission(**{
+            key: result.values[key] for key in AssistantAdmission.__dataclass_fields__
+        })
 
     def assess_observation(
         self, content: str, duplicate: bool = False,

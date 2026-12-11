@@ -182,6 +182,22 @@ def replica_process(app: Path) -> tuple[int, Path]:
     return matches[0], executable
 
 
+def replica_uses_account(pid: int, root: Path) -> bool:
+    return bool(replica_account_roots(pid, (root,)))
+
+
+def replica_account_roots(pid: int, roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Check database handles without reading account data or exposing filenames."""
+    opened = subprocess.run(
+        ["/usr/sbin/lsof", "-a", "-p", str(pid), "-Fn"],
+        capture_output=True, text=True, errors="replace", check=True, timeout=8,
+    ).stdout
+    handles = set(opened.splitlines())
+    return tuple(root for root in roots
+                 if f"n{root / 'session/session.db'}" in handles
+                 or f"n{root / 'contact/contact.db'}" in handles)
+
+
 def matching_pids(executable: Path) -> tuple[int, ...]:
     process_list = subprocess.run(
         ["ps", "-axo", "pid=,comm="], text=True, capture_output=True, check=True, timeout=10,

@@ -6,8 +6,8 @@ MEMORY_TEXT_LIMIT = 8000
 MEMORY_QUERY_LIMIT = 2000
 
 SECRET_PATTERNS = (
-    re.compile(r"\bsk-[A-Za-z0-9_.-]{12,}\b", re.IGNORECASE),
-    re.compile(r"\bapikey_[A-Za-z0-9_.-]{12,}\b", re.IGNORECASE),
+    re.compile(r"\bsk-[A-Za-z0-9_.-]{12,}\b", re.IGNORECASE | re.ASCII),
+    re.compile(r"\bapikey_[A-Za-z0-9_.-]{12,}\b", re.IGNORECASE | re.ASCII),
     re.compile(r"(?i)(password|passwd|密码|验证码|token|api[_ -]?key)\s*[:=：]\s*\S+"),
     re.compile(r"(?:密码|验证码|令牌|密钥)\s*(?:是|为)\s*[A-Za-z0-9][A-Za-z0-9_.@!+/#=-]*"),
 )

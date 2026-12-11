@@ -102,9 +102,9 @@ def prepare_wheels(group: str, output: Path, *, identity: str) -> None:
                 [
                     "uv",
                     "export",
-                    "--script",
-                    "scripts/pet.py",
                     "--locked",
+                    "--no-dev",
+                    "--no-emit-project",
                     "--output-file",
                     str(requirements),
                 ]
@@ -192,25 +192,13 @@ def copy_source(stage: Path) -> None:
     scripts = target / 'scripts'
     scripts.mkdir()
     for name in (
-        "jev_mem_worker.py",
-        "window_summary_worker.py",
-        "vision_decode.py",
-        "vision_inputs.py",
-        "vision_projection.py",
-        "wuwa_cpu_draft.py",
-        "wuwa_mlx_prefill.py",
         "game-window-stream.swift",
-        "intent_worker.py",
-        "codex_computer_use.py",
-        "computer_use.py",
-        "computer-use-mcp-client.mjs",
-        "verify-computer-use.mjs",
     ):
         shutil.copy2(ROOT / "scripts" / name, scripts / name)
     shutil.copytree(ROOT / "scripts/model-manifests", scripts / "model-manifests")
     shutil.copytree(ROOT / "scripts/wechat-clients", scripts / "wechat-clients")
     if not (target / "assets/vrm/viewer.js").is_file():
-        raise RuntimeError("Build the VRM viewer first: pnpm --dir web/vrm build")
+        raise RuntimeError("Build the VRM viewer first: pnpm --filter boxagent-vrm build")
     for file in (target / "assets").rglob("*"):
         if (
             file.is_file()
@@ -312,7 +300,10 @@ def prepare(output: Path, *, identity: str, aoq: Path | None,
             env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
         )
         (stage / "build-identity.json").write_text(
-            json.dumps({"wheelSigningIdentity": identity}) + "\n"
+            json.dumps(
+                {"wheelSigningIdentity": identity, "coreLockSha256": digest(ROOT / "uv.lock")}
+            )
+            + "\n"
         )
         if aoq:
             for framework in ('AoqClientSdk.framework', 'PluginOpus.framework'):
@@ -327,7 +318,7 @@ def prepare(output: Path, *, identity: str, aoq: Path | None,
             )
         for group in GROUPS:
             lock = ROOT / (
-                "scripts/pet.py.lock"
+                "uv.lock"
                 if group == "core"
                 else f"scripts/requirements/{'jev-mem' if group == 'jev' else 'vision'}.lock.txt"
             )
@@ -415,6 +406,10 @@ def refresh_source(
     resources = resources.resolve()
     if not resources.is_relative_to(ROOT / '.runtime'):
         raise ValueError('Source refresh is limited to .runtime staging')
+    identity_path = resources / "build-identity.json"
+    identity = json.loads(identity_path.read_text()) if identity_path.is_file() else {}
+    if identity.get("coreLockSha256") != digest(ROOT / "uv.lock"):
+        raise RuntimeError("Core dependency lock changed. Run a full resource build.")
     clean_aoq(resources)
     command([sys.executable, '-m', 'boxagent.entrypoints.wechat_distribution',
              '--source', str(wechat_source), '--output', str(resources / 'wechat')],

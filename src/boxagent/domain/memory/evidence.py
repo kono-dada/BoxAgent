@@ -1,6 +1,6 @@
 """Sanitize backend records before returning them to voice or UI."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import NotRequired, TypedDict
 
 
@@ -10,6 +10,15 @@ class PublicMemoryItem(TypedDict):
     timestamp: object
     type: str
     metadata: NotRequired[dict[str, object]]
+
+
+def memory_source_aliases(metadata: Mapping[str, object]) -> tuple[str, ...]:
+    values = [metadata.get("dia_id"), metadata.get("source_event_id")]
+    if isinstance(events := metadata.get("source_event_ids"), (list, tuple)):
+        values.extend(events)
+    return tuple(dict.fromkeys(
+        alias for value in values if isinstance(value, str) and (alias := value.strip())
+    ))
 
 
 def public_memory_items(items: Iterable[object]) -> list[PublicMemoryItem]:
@@ -28,7 +37,7 @@ def public_memory_items(items: Iterable[object]) -> list[PublicMemoryItem]:
         }
         safe_metadata = {
             key: metadata.get(key) for key in (
-                "source", "speaker", "session_id", "interaction_id",
+                "source", "speaker", "role", "task_id", "status", "session_id", "interaction_id",
                 "source_event_id", "source_event_ids", "narrative_level",
                 "checkpoint_id", "jev_mem", "modality", "evidence_id", "episode_id",
                 "evidence_kind", "game", "subject", "aspect", "variant", "game_version",

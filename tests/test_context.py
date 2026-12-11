@@ -20,10 +20,80 @@ from boxagent.infrastructure.perception.qwen_mlx import (
     WindowSummary,
     focused_window,
     foreground_game,
+    lol_capture_window,
 )
+from boxagent.infrastructure.perception.summary_timing import GenerationSpan
+
+VISION_WORKER = "boxagent.infrastructure.perception.window_summary_worker"
+CPU_DRAFT_MODULE = "boxagent.infrastructure.perception.wuwa_cpu_draft"
 
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):
+    def test_phase_timer_preserves_eos_and_records_the_first_token_only(self) -> None:
+        timed_generate = runpy.run_module(VISION_WORKER, alter_sys=True)["timed_generate"]
+        eos = Mock(side_effect=lambda token: token == 0)
+        tokenizer = SimpleNamespace(stopping_criteria=eos)
+        processor = SimpleNamespace(tokenizer=tokenizer)
+        model = SimpleNamespace(config=SimpleNamespace(eos_token_id=[0]))
+        answer = object()
+
+        def generate(
+            target: object, inputs: object, prompt: str, *,
+            stopping_criteria: Callable[[int], bool],
+        ) -> object:
+            self.assertIs(target, model)
+            self.assertIs(inputs, processor)
+            self.assertEqual(prompt, "prompt")
+            tokenizer.stopping_criteria = stopping_criteria
+            self.assertFalse(stopping_criteria(1))
+            self.assertTrue(stopping_criteria(0))
+            return answer
+
+        spans: list[GenerationSpan] = []
+        with patch("time.time", side_effect=[10.0, 11.0, 13.0]):
+            self.assertIs(timed_generate(generate, spans, model, processor, "prompt"), answer)
+        eos.reset.assert_called_once_with([0])
+        self.assertIs(tokenizer.stopping_criteria, eos)
+        self.assertEqual(spans, [{"started_at": 10.0, "first_output_at": 11.0, "ended_at": 13.0}])
+
+    async def test_observation_timing_log_contains_only_time_boundaries(self) -> None:
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "summary-timing.jsonl"
+            observer = WindowSummary(
+                lambda *_args, **_kwargs: None, timing_log_path=log,
+                window_for_capture=lambda: {"app": "Test window", "id": 1, "title": "private"},
+            )
+
+            async def capture(window_id: int, path: Path) -> None:
+                Image.new("RGB", (8, 8)).save(path)
+
+            async def reply(timeout: float) -> dict[str, object]:
+                started_at = time.time()
+                return {
+                    "summary": "测试文字。",
+                    "generation_timing": [{
+                        "started_at": started_at, "first_output_at": time.time(),
+                        "ended_at": time.time(), "content": "private",
+                    }],
+                }
+
+            write = Mock()
+            observer.process = SimpleNamespace(
+                returncode=None, stdin=SimpleNamespace(write=write, drain=AsyncMock()),
+            )
+            observer.capture, observer.reply = capture, reply
+            await observer.observe()
+            assert json.loads(write.call_args.args[0])["measure_timing"] is True
+            record = json.loads(log.read_text())
+            span, = record["generation"]
+            assert record["started_at"] <= record["capture_ended_at"]
+            assert record["capture_ended_at"] <= record["preprocess_ended_at"]
+            assert record["preprocess_ended_at"] <= span["started_at"] <= span["first_output_at"]
+            assert span["first_output_at"] <= span["ended_at"] <= record["ended_at"]
+            assert "private" not in log.read_text()
+            assert observer.latest_frame is not None
+            assert observer.latest_frame.caption == "测试文字。"
+
     async def test_worker_launch_forwards_the_optional_vision_bundle(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -45,13 +115,16 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
                     ) as launch:
                         await observer._ensure_model()
                     observer.reply.assert_awaited_once_with(120)
-                    self.assertEqual(launch.call_args.args[7:], flags)
+                    self.assertEqual(launch.call_args.args, (
+                        str(executable), "-u", "-m",
+                        "boxagent.infrastructure.perception.window_summary_worker",
+                        str(root), *flags,
+                    ))
                 finally:
                     await observer.stop()
 
     def test_worker_uses_shared_acceleration_for_plain_and_structured_input(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        serve = runpy.run_path(str(script))["serve_mlx"]
+        serve = runpy.run_module(VISION_WORKER, alter_sys=True)["serve_mlx"]
         common = {"image": "clip.jpg", "analysis_prompt": "描述画面"}
         review = '{"observation":"最右侧的角色跳起。","observed_frames":[5,6],"scene":"fighting"}'
         moment = review.replace("fighting", "moment")
@@ -71,7 +144,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("sys.stdin", messages), patch("sys.stdout", output),
             patch.dict(serve.__globals__, {"summarize_image": generate}),
-            patch.dict("sys.modules", {"wuwa_cpu_draft": SimpleNamespace(
+            patch.dict("sys.modules", {CPU_DRAFT_MODULE: SimpleNamespace(
                 ReviewCheckpoint=lambda: SimpleNamespace(deferred_first_reply=False),
             )}),
         ):
@@ -93,8 +166,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_fenced_review_prioritizes_the_retry_and_preserves_the_full_fallback(self) -> None:
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1]
-                                    / "scripts/window_summary_worker.py"))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         summarize = worker["summarize_request"]
         req = {"image": "clip.jpg", "analysis_prompt": "复盘", "structured_review": True}
         primary = '{"scene":"settled","observation":"角色停下。","observed_frames":[1,6]}'
@@ -113,7 +185,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             generate = Mock(side_effect=results)
             with (
                 patch.dict(summarize.__globals__, {"summarize_image": generate}),
-                patch.dict("sys.modules", {"wuwa_cpu_draft": SimpleNamespace(
+                patch.dict("sys.modules", {CPU_DRAFT_MODULE: SimpleNamespace(
                     ReviewCheckpoint=Mock(return_value=state),
                 )}),
             ):
@@ -130,10 +202,9 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(worker["fenced_review"](invalid))
 
     def test_vision_route_survives_a_frame_gap_and_is_shared_by_format_retries(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/wuwa_cpu_draft.py"
         modules = {"mlx": SimpleNamespace(core=Mock()), "mlx.core": Mock(), "numpy": Mock()}
         with patch.dict("sys.modules", modules):
-            worker = runpy.run_path(str(script))
+            worker = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
         choose, checkpoint = worker["WuwaCpuDraft"].under_gpu_pressure, worker["ReviewCheckpoint"]
         load = Mock(side_effect=[100, 75, 99, 40, 39, 35, 100, -1])
         draft = SimpleNamespace(previous_gpu_pressure=None, gpu_load=load)
@@ -159,12 +230,11 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wait.call_count, 2)
 
     def test_repeated_draft_must_match_every_token_on_an_independent_cache(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/wuwa_cpu_draft.py"
         arrays = SimpleNamespace(array=lambda values, dtype: values, int32=int,
                                  all=lambda value: SimpleNamespace(item=lambda: value))
         modules = {"mlx": SimpleNamespace(core=arrays), "mlx.core": arrays, "numpy": Mock()}
         with patch.dict("sys.modules", modules):
-            worker = runpy.run_path(str(script))
+            worker = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
         propose, verify = worker["repeated_tail"], worker["matches_target_tail"]
         self.assertEqual(propose(list(range(40)), 30), [])
         self.assertEqual(propose([1, 2, 3] * 12, 5), [1, 2, 3, 1, 2])
@@ -196,13 +266,12 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active.state, [13])
 
     def test_review_opening_preserves_eos_and_restores_tokenizer(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        worker = runpy.run_path(str(script))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         first = worker["generate_review_opening"]
         core = SimpleNamespace()
         with patch.dict("sys.modules", {"mlx": SimpleNamespace(core=core), "mlx.core": core,
                                         "numpy": SimpleNamespace()}):
-            draft_module = runpy.run_path(str(script.with_name("wuwa_cpu_draft.py")))
+            draft_module = runpy.run_module(CPU_DRAFT_MODULE, alter_sys=True)
             checkpoint = draft_module["ReviewCheckpoint"]
         pieces = {1: " ", 2: "`", 3: "``", 4: "{", 5: "}", 6: "```", 7: ""}
         eos = Mock(side_effect=lambda token: token == 7)
@@ -240,8 +309,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(tokenizer.stopping_criteria, eos)
 
     def test_review_feature_scope_ends_after_each_request(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/window_summary_worker.py"
-        worker = runpy.run_path(str(script))
+        worker = runpy.run_module(VISION_WORKER, alter_sys=True)
         summarize = worker["summarize_request"]
         scope = worker["_review_image"]
         seen: list[object] = []
@@ -276,8 +344,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(scope.get())
 
     def test_review_pixels_are_scoped_to_one_image(self) -> None:
-        script = Path(__file__).resolve().parents[1] / "scripts/vision_inputs.py"
-        module = runpy.run_path(str(script))
+        module = runpy.run_module("boxagent.infrastructure.perception.vision_inputs")
         adapter = module["QwenImageInputs"]
         scope = module["for_review"]
         original = Mock(return_value={"pixel_values": "custom"})
@@ -340,6 +407,8 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             CGShieldingWindowLevel=lambda: 2147483628,
             CGWindowLevelForKey=lambda _: 1000,
             kCGScreenSaverWindowLevelKey=13,
+            kCGErrorSuccess=0,
+            CGGetActiveDisplayList=lambda *_args: (0, (), 0),
         )
         rect = {"x": 0, "y": 0, "width": 1920, "height": 1200}
         with (
@@ -353,24 +422,134 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 foreground_game(), {"game": "lol", "bounds": rect, "shield_offset": 2147482629}
             )
-            window.assert_called_once_with(42, "League Of Legends", bundle(), {0, 2147483628})
+            window.assert_called_once_with(
+                42, "League Of Legends", bundle(), {0, 2147483628}, windows=None,
+            )
+            with patch(
+                "boxagent.infrastructure.perception.qwen_mlx._mac_onscreen_windows",
+                return_value=[
+                    {"kCGWindowOwnerPID": 123, "kCGWindowLayer": 3},
+                    {"kCGWindowOwnerPID": 456, "kCGWindowLayer": 2147483629},
+                ],
+            ) as onscreen:
+                self.assertEqual(foreground_game(123), {
+                    "game": "lol", "bounds": rect, "shield_offset": 2147482629,
+                    "dock_onscreen": False,
+                })
+                window.assert_called_with(
+                    42, "League Of Legends", bundle(), {0, 2147483628},
+                    windows=onscreen.return_value,
+                )
+                onscreen.return_value.append({
+                    "kCGWindowOwnerPID": 123, "kCGWindowLayer": 2147483629,
+                })
+                self.assertEqual(foreground_game(123), {
+                    "game": "lol", "bounds": rect, "shield_offset": 2147482629,
+                    "dock_onscreen": True,
+                })
             bundle.return_value = "com.riotgames.LeagueofLegends.LeagueClientUx"
             window.return_value = None
             self.assertIsNone(foreground_game())
             self.assertEqual(window.call_args.args[-1], {0})
 
-    async def test_lol_mode_rejects_previously_captured_browser_reference(self) -> None:
+    def test_lol_exclusive_display_remains_visible_with_a_stale_foreground_app(self) -> None:
+        front = SimpleNamespace(bundleIdentifier=lambda: "com.example.accelerator",
+                                processIdentifier=lambda: 21,
+                                localizedName=lambda: "Game accelerator")
+        game = SimpleNamespace(bundleIdentifier=lambda: "com.riotgames.LeagueofLegends.GameClient",
+                                processIdentifier=lambda: 42,
+                                localizedName=lambda: "League Of Legends")
+        appkit = SimpleNamespace(NSWorkspace=Mock())
+        workspace = appkit.NSWorkspace.sharedWorkspace.return_value
+        workspace.frontmostApplication.return_value = front
+        appkit.NSRunningApplication = SimpleNamespace(
+            runningApplicationsWithBundleIdentifier_=Mock(return_value=[game])
+        )
+        rect = {"x": 0, "y": 0, "width": 3840, "height": 2160}
+        screen = SimpleNamespace(
+            origin=SimpleNamespace(x=0, y=0),
+            size=SimpleNamespace(width=3840, height=2160),
+        )
+        capture = Mock(return_value=True)
+        shield_level = 2147483628
+        quartz = SimpleNamespace(
+            kCGErrorSuccess=0, CGGetActiveDisplayList=lambda *_args: (0, (3,), 1),
+            CGDisplayIsCaptured=capture, CGDisplayBounds=lambda _display: screen,
+            CGShieldingWindowLevel=lambda: shield_level, CGWindowLevelForKey=lambda _key: 1000,
+            kCGScreenSaverWindowLevelKey=13,
+        )
+        game_window = {"id": 7, "app": "League Of Legends", "layer": shield_level, "bounds": rect}
+        with (
+            patch.dict("sys.modules", {"AppKit": appkit, "Quartz": quartz}),
+            patch("boxagent.infrastructure.perception.qwen_mlx.sys.platform", "darwin"),
+            patch(
+                "boxagent.infrastructure.perception.qwen_mlx._mac_window",
+                side_effect=lambda pid, *_args, **_kwargs: game_window if pid == 42 else None,
+            ) as select_window,
+        ):
+            self.assertEqual(lol_capture_window(), game_window)
+            self.assertEqual(
+                foreground_game(), {"game": "lol", "bounds": rect, "shield_offset": 2147482629}
+            )
+            select_window.assert_called_with(42, "League Of Legends", game.bundleIdentifier(),
+                                             {shield_level}, windows=None)
+            screen.origin.x = 50
+            self.assertIsNone(lol_capture_window())
+            self.assertIsNone(foreground_game())
+            screen.origin.x = 0
+            capture.return_value = False
+            self.assertIsNone(lol_capture_window())
+            self.assertIsNone(foreground_game())
+
+    async def test_lol_screen_reference_uses_only_the_game_window(self) -> None:
         from boxagent.bootstrap.engine import current_screen_reference
         from boxagent.core.states import Snapshot
 
-        window = {"id": 1, "app": "Browser"}
-        state = Snapshot(context_enabled=True, context_text="浏览器页面",
-                         context_at=time.time(), context_app="Browser", context_window_id=1,
-                         lol_companion_enabled=True)
-        with patch("boxagent.infrastructure.perception.focused_window", return_value=window):
+        state = Snapshot(context_enabled=True, context_text="浏览器页面", context_app="Browser",
+                         context_at=time.time(), context_window_id=1, lol_companion_enabled=True)
+        with (
+            patch("boxagent.infrastructure.perception.focused_window",
+                  return_value={"id": 1, "app": "Browser"}),
+            patch("boxagent.infrastructure.perception.qwen_mlx.lol_capture_window",
+                  return_value={"id": 2, "app": "League of Legends"}),
+        ):
             self.assertEqual(current_screen_reference(state), "")
+            state.context_app = "League of Legends"
+            state.context_window_id = 2
+            state.context_text = "游戏画面"
+            self.assertEqual(current_screen_reference(state), "")
+            state.lol_companion_status = "voice_waiting"
+            self.assertIn("游戏画面", current_screen_reference(state))
             state.lol_companion_enabled = False
+            self.assertEqual(current_screen_reference(state), "")
+            state.context_app = "Browser"
+            state.context_window_id = 1
+            state.context_text = "浏览器页面"
             self.assertIn("浏览器页面", current_screen_reference(state))
+
+    async def test_observation_request_interrupts_the_idle_interval(self) -> None:
+        observed = asyncio.Event()
+        calls = 0
+
+        async def observe() -> None:
+            nonlocal calls
+            calls += 1
+            observed.set()
+
+        with TemporaryDirectory() as directory:
+            observer = WindowSummary(lambda *_args, **_kwargs: None, interval=60,
+                                     log_path=Path(directory) / "context.log")
+            observer.observe = observe
+            runner = asyncio.create_task(observer.run())
+            try:
+                await asyncio.wait_for(observed.wait(), 1)
+                observed.clear()
+                observer.request_observation()
+                await asyncio.wait_for(observed.wait(), 1)
+                self.assertEqual(calls, 2)
+            finally:
+                await observer.stop()
+                await asyncio.gather(runner, return_exceptions=True)
 
     async def test_lol_mode_never_captures_other_foreground_windows(self) -> None:
         events = []

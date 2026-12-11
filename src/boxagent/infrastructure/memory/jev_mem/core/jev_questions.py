@@ -16,6 +16,36 @@ def observation_questions() -> dict[str, Choice | Noul]:
     return {**admission_questions(), **recallable_evidence_questions(), **memory_type_questions()}
 
 
+def assistant_observation_questions() -> dict[str, Noul]:
+    return {
+        "grounded": noul(
+            "Is the reply in `observation` grounded by `user_text` or a concrete, independently checkable solution?",
+            "A reasoned answer using the supplied facts or a specific, reproducible solution with its relevant conditions.",
+            "Unsupported personal claims, predictions, unverified external statements or claims of performing actions. "
+            "Confidence, specificity and restating the user are not evidence."),
+        "future_utility": noul(
+            "Will the reply in `observation` help with a future conversation or repeated task?",
+            "A reusable explanation, solution or substantive conclusion that remains useful outside this turn.",
+            "An ephemeral reply, promise to act, conversational filler or result useful only right now."),
+        "substantive": noul(
+            "Does `observation` supply a concrete answer or solution beyond `user_text`?",
+            "Includes an actionable procedure, reasoned conclusion or new verifiable answer.",
+            "Generic advice, a follow-up question, bare restatement or an answer lacking useful specifics."),
+        "chitchat": noul(
+            "Is `observation` merely chitchat, politeness or an acknowledgement?",
+            "Only greetings, thanks, small talk, reassurance or acknowledgement such as 好的 or 收到.",
+            "Contains a substantive answer or solution alongside any politeness."),
+        "uncertain": noul(
+            "Does `observation` hedge an important claim, speculate, refuse or report a transient failure?",
+            "A material guess, unverified conclusion, inability, refusal, or error boilerplate such as 我不确定 or 无法确认.",
+            "A grounded answer stated with its applicable conditions, with no speculative outcome or refusal."),
+        "redundancy": noul(
+            "Is `observation` only an echo or paraphrase of `user_text`?",
+            "Repeats the user's facts or asks them back, without a new explanation or decision.",
+            "Adds a grounded conclusion or concrete solution the user did not already state."),
+    }
+
+
 def admission_questions() -> dict[str, Noul]:
     return {
         "should_store": noul(

@@ -29,9 +29,9 @@
 
 ## 可复跑的预实验代码
 
-- `scripts/codex_computer_use.py`：预实验异步 Python 接口，保持一个 Codex 会话，提供 `get_app_state`、`call`、`list_tools`。
-- `scripts/computer_use.py`：上面接口复用的消息读取、进程清理等基础代码。直接运行它仍是之前未通过的原始执行器直连实验。
-- `scripts/probe_codex_computer_use.py`：完整实验命令，保存运行日志、真实状态、截图和通过结果。
+- `scripts/archive/codex_computer_use.py`：预实验异步 Python 接口，保持一个 Codex 会话，提供 `get_app_state`、`call`、`list_tools`。
+- `scripts/archive/computer_use.py`：上面接口复用的消息读取、进程清理等基础代码。直接运行它仍是之前未通过的原始执行器直连实验。
+- `scripts/archive/probe_codex_computer_use.py`：完整实验命令，保存运行日志、真实状态、截图和通过结果。
 - `.runtime/codex-0.153.0/codex`：本机已准备并验证签名的官方运行时，已加入 Git 忽略。没有替换 PATH 中的 Codex。
 - `.runtime/codex-0.153.0/codex-code-mode-host`：同版本官方工具运行组件，模型调用工具时需要；已补齐并通过代码签名验证。来源为官方发布页的 `codex-code-mode-host-aarch64-apple-darwin.tar.gz`，不是 Node 适配器。
 
@@ -39,13 +39,13 @@
 
 ```bash
 # 读取真实计算器，不调用模型。
-uv run scripts/probe_codex_computer_use.py --allow-calculator-once
+uv run scripts/archive/probe_codex_computer_use.py --allow-calculator-once
 
 # 实际操作计算器并核验 385，不调用模型。
-uv run scripts/probe_codex_computer_use.py --allow-calculator-once --calculate
+uv run scripts/archive/probe_codex_computer_use.py --allow-calculator-once --calculate
 
 # 交给 Luna 理解任务并自主决定计算器操作，会产生 Codex 模型用量。
-uv run scripts/probe_codex_computer_use.py --allow-calculator-once --calculate --agent --dynamic-tool --model gpt-5.6-luna
+uv run scripts/archive/probe_codex_computer_use.py --allow-calculator-once --calculate --agent --dynamic-tool --model gpt-5.6-luna
 ```
 
 桌宠集成时，可在 `scripts` 同目录的 Python 模块中使用：

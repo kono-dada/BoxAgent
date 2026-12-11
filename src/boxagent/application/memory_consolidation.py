@@ -2,15 +2,17 @@
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
-from typing import TypedDict
+from typing import TypedDict, cast
 
 from boxagent.domain.memory.consolidation import (
+    AssistantReplySessionExtractor,
     ConsolidationBackend,
     ConsolidationDeferred,
     ConsolidationPlan,
@@ -63,6 +65,9 @@ class MemoryConsolidationCoordinator:
         store: ConsolidationStateStore, *, extractor: SessionExtractor | None,
         extractor_model: str, prompt_version: str, idle_seconds: float,
         min_turns: int, log: MemoryLog, stop_extractor: Callable[[], None] | None = None,
+        assistant_reply_loader: Callable[
+            [str, Sequence[SessionTurn]], Awaitable[dict[str, str]]
+        ] | None = None,
     ) -> None:
         self._backend = backend
         self._jobs = jobs
@@ -74,6 +79,7 @@ class MemoryConsolidationCoordinator:
         self._min_turns = min_turns
         self._log = log
         self._stop_extractor = stop_extractor
+        self._assistant_reply_loader = assistant_reply_loader
         self._records: dict[tuple[str, str], ConsolidationRecord] = {}
         self._pending: dict[tuple[str, str], _Work] = {}
         self._state_lock = asyncio.Lock()
@@ -251,6 +257,25 @@ class MemoryConsolidationCoordinator:
     ) -> ConsolidationPlan:
         if not self._backend.consolidation_available():
             raise ConsolidationDeferred()
+        if self._assistant_reply_loader is not None:
+            try:
+                inspect.signature(extractor.extract_session).bind_partial(assistant_replies={})
+            except (TypeError, ValueError):
+                pass
+            else:
+                try:
+                    replies = await self._assistant_reply_loader(session_id, turns)
+                except Exception as exc:
+                    logger.warning(
+                        "consolidation reply context unavailable: %s", type(exc).__name__,
+                    )
+                    replies = {}
+                if not self._backend.consolidation_available():
+                    raise ConsolidationDeferred()
+                return await asyncio.to_thread(
+                    cast(AssistantReplySessionExtractor, extractor).extract_session,
+                    turns, scope=scope, session_id=session_id, assistant_replies=replies,
+                )
         return await asyncio.to_thread(
             extractor.extract_session, turns, scope=scope, session_id=session_id
         )

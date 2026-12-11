@@ -79,7 +79,7 @@ class EngineClient extends EventEmitter {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(voice ? '语音会话请求超时，请检查当前连接状态后重试' : 'Engine 响应超时'));
-      }, voice ? this.voiceTimeout : this.requestTimeout);
+      }, method === 'wechat_check' ? 240000 : voice ? this.voiceTimeout : this.requestTimeout);
       this.pending.set(id, { resolve, reject, timer });
       this.socket.write(JSON.stringify({ version: 1, type: 'request', id, method, params }) + '\n');
     });

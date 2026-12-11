@@ -38,6 +38,13 @@ export function SettingsOverview({ runtime, navigate }: { runtime: RuntimeState;
       ),
     },
     {
+      id: 'wechat',
+      symbol: 'chat',
+      title: t('微信连接'),
+      description: t('启用微信、查看监听状态和运行连接检查。'),
+      caption: t('连接检查与修复'),
+    },
+    {
       id: 'errors',
       symbol: 'errors',
       title: t('诊断日志'),

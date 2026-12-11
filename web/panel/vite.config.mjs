@@ -1,22 +1,37 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
-const localThree = path.join(rootDir, 'node_modules/three');
-const workspaceThree = path.resolve(rootDir, '../vrm/node_modules/three');
-const threeRoot = fs.existsSync(localThree) ? localThree : workspaceThree;
+// React Refresh uses an inline preamble, and Vite updates styles and modules over WebSocket.
+const hmrPolicy = {
+  name: 'boxagent-dev-csp',
+  apply: 'serve',
+  transformIndexHtml(html, { server }) {
+    const address = server?.httpServer?.address();
+    const port = typeof address === 'object' && address ? address.port : 5173;
+    return html.replace(/(http-equiv="Content-Security-Policy" content=")([^"]+)"/i,
+      (_tag, prefix, policy) => {
+        const directives = new Map(policy.split(';').map(rule => {
+          const [name, ...values] = rule.trim().split(/ +/);
+          return [name, values.join(' ')];
+        }).filter(([name]) => name));
+        directives.set('script-src', "'self' 'unsafe-inline'");
+        directives.set('style-src', "'self' 'unsafe-inline'");
+        directives.set('connect-src', `'self' ws://127.0.0.1:${port}`);
+        const content = [...directives].map(([name, values]) => `${name} ${values}`).join('; ');
+        return `${prefix}${content}"`;
+      });
+  },
+};
 
 export default defineConfig({
   base: './',
-  plugins: [react()],
-  resolve: {
-    alias: [
-      { find: /^three\/addons\/(.*)$/, replacement: path.join(threeRoot, 'examples/jsm/$1') },
-      { find: /^three$/, replacement: threeRoot },
-    ],
+  plugins: [react(), hmrPolicy],
+  server: {
+    host: '127.0.0.1',
+    fs: { allow: [rootDir, path.join(searchForWorkspaceRoot(rootDir), 'node_modules')] },
   },
   build: {
     outDir: 'dist',

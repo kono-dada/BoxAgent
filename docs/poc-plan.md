@@ -6,9 +6,9 @@
 
 | 能力 | 已有代码与证据 | 整合时需要补的部分 |
 | --- | --- | --- |
-| 千问语音 | [voice-demo.py](../scripts/voice-demo.py) 已有麦克风、播放、插话清空缓冲、工具调用与结果回传；[总结](qwen-full-duplex-summary.md)记录了延迟工具与语音反馈 | 提取会话接口，把终端输出改成桌宠事件；从专用计算器回调扩展到有限的任务入口 |
-| 本地视觉 | [probe-qwen-mlx.zsh](../scripts/probe-qwen-mlx.zsh) 与本地 Qwen3.5-0.8B 权重可用；[记录](qwen-mlx-probe.md)中缩小截图单次进程耗时 5.15 秒 | 获取当前屏幕；把一次性命令改成按需启动、载入模型后复用的视觉子进程 |
-| 后台操作 | [codex_computer_use.py](../scripts/codex_computer_use.py) 可保持工具会话；[probe_codex_computer_use.py](../scripts/probe_codex_computer_use.py) 已有 Luna 自主操作循环；[最新说明](python-codex-computer-use.md)确认独立 Terminal 路径 | 提取自然语言执行接口，接入进度、授权、结果和停止；默认目标先保留计算器 |
+| 千问语音 | [voice-demo.py](../scripts/archive/voice-demo.py) 已有麦克风、播放、插话清空缓冲、工具调用与结果回传；[总结](qwen-full-duplex-summary.md)记录了延迟工具与语音反馈 | 提取会话接口，把终端输出改成桌宠事件；从专用计算器回调扩展到有限的任务入口 |
+| 本地视觉 | [probe-qwen-mlx.zsh](../scripts/archive/probe-qwen-mlx.zsh) 与本地 Qwen3.5-0.8B 权重可用；[记录](qwen-mlx-probe.md)中缩小截图单次进程耗时 5.15 秒 | 获取当前屏幕；把一次性命令改成按需启动、载入模型后复用的视觉子进程 |
+| 后台操作 | [codex_computer_use.py](../scripts/archive/codex_computer_use.py) 可保持工具会话；[probe_codex_computer_use.py](../scripts/archive/probe_codex_computer_use.py) 已有 Luna 自主操作循环；[最新说明](python-codex-computer-use.md)确认独立 Terminal 路径 | 提取自然语言执行接口，接入进度、授权、结果和停止；默认目标先保留计算器 |
 | 桌宠外观与控制 | 工作区尚无桌宠窗口、角色素材或应用入口 | 新增一个透明、可拖动的原生小窗口，配状态表现、字幕、菜单和快捷键 |
 
 本次复核了 Computer Use 的原始日志：`20260914-124144` 为 15 次工具调用、47.309 秒；较新的 `20260914-124351` 为 25 次调用、84.049 秒，模型发现错误输入后重新操作，最终也通过。这是包含启动与纠错的两次样本，不是稳定性能指标。它说明首版必须让后台任务独立运行，用户能够看到进度并继续对话。

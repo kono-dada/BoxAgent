@@ -29,6 +29,7 @@ interface PageDataMap {
   controls: AvatarSnapshot & { unavailable?: string };
   settings: RecordData;
   interface: RecordData;
+  wechat: RecordData;
 }
 export type LoadedPage = { [K in View]: { view: K; data: PageDataMap[K] } }[View];
 // Keep page-specific IPC reads together; widgets receive only their required data.
@@ -41,6 +42,7 @@ export async function readPage(
   switch (view) {
     case 'settings':
     case 'interface':
+    case 'wechat':
       return { view, data: {} };
     case 'errors':
       return { view, data: await bridge.errors() };

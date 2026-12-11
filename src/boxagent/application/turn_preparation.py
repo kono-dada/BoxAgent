@@ -15,6 +15,55 @@ from boxagent.domain.proactivity.lol_culture import LolCultureService
 
 logger = logging.getLogger(__name__)
 
+_MEMORY_FOLLOWUPS = (
+    "哪首", "哪个", "哪位", "哪家", "叫什么", "什么来着", "那首", "那个",
+    "还有呢", "确定吗", "which one", "what was it",
+)
+
+
+def _memory_query(query: str, context: str) -> str:
+    current = query.strip()
+    if not current or (len(current) > 10 and not any(
+        cue in current.casefold() for cue in _MEMORY_FOLLOWUPS
+    )):
+        return query
+    for line in reversed(context.splitlines()):
+        if line.startswith("user: "):
+            previous = line[6:].partition("<boxagent_")[0].strip()
+            if previous and previous.casefold() != current.casefold():
+                return f"{previous[:80]} {current}"
+    return query
+
+
+def _fit_memory_packet(value: str, cap: int) -> str:
+    if len(value) <= cap:
+        return value
+    tag = "<boxagent_memory_context>"
+    if not value.startswith(tag + "\n"):
+        return value[:cap]
+    lines = value.split("\n")
+    if len(lines) != 4 or lines[3] != "</boxagent_memory_context>":
+        return ""
+    try:
+        data: object = json.loads(lines[2])
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(data, dict) or not all(
+        isinstance(items, list) and items for items in data.values()
+    ):
+        return ""
+    prefix = f"{tag}\n{lines[1]}\n"
+    while data:
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        packet = prefix + body + "\n" + lines[3]
+        if len(packet) <= cap:
+            return packet
+        last = next(reversed(data))
+        data[last].pop()
+        if not data[last]:
+            del data[last]
+    return ""
+
 
 class IntentEstimator(Protocol):
     async def estimate(self, query: str, *, context: str = "") -> dict[str, Any]: ...
@@ -40,7 +89,7 @@ class TurnPreparer:
         decision_timeout: float = 5.0,
         culture: LolCultureService | None = None,
         culture_learner: CultureLearner | None = None,
-        character_budget: int = 1600,
+        character_budget: int = 2200,
     ) -> None:
         self.memory = memory
         self.intent = intent
@@ -86,7 +135,9 @@ class TurnPreparer:
             task.add_done_callback(self.pending.discard)
             tasks[name] = self.inflight[name] = task
 
-        launch("memory", lambda: self.memory.context_packet(query, session_id=session_id, top_k=3))
+        memory_query = _memory_query(query, context)
+        launch("memory", lambda: self.memory.context_packet(
+            memory_query, session_id=session_id, top_k=5))
         learner = self.culture_learner
         if learner is not None and (not culture_packet or '"id": "unverified"' in culture_packet):
             launch(
@@ -152,6 +203,8 @@ class TurnPreparer:
         if advice is not None:
             p = advice.p_action
             statuses["jev"] = {"status": "ready", "p_action": p}
+            if advice.p_end_voice is not None:
+                statuses["jev"]["p_end_voice"] = advice.p_end_voice
             reference["intent"] = {"p_action": round(p, 4),
                                    "note": "仅供参考，由你判断是否调用 run_task"}
             for field in ("p_status", "p_conversation"):
@@ -167,10 +220,14 @@ class TurnPreparer:
                 "note": "本轮未取得有效决策概率；这不代表操作意图高或低，不得沿用上一轮意见。",
             }
         # Each source has its own cap so a large recall cannot hide current facts.
-        for name, cap in (("environment", 240), ("screen", 320), ("game", 320), ("memory", 750)):
+        for name, cap in (("environment", 240), ("screen", 320), ("game", 320), ("memory", 1250)):
             value = values.get(name)
             if isinstance(value, str) and value.strip():
-                reference[name] = value.strip()[:cap]
+                value = value.strip()
+                bounded = _fit_memory_packet(value, cap) if name == "memory" else value[:cap]
+                if not bounded:
+                    continue
+                reference[name] = bounded
                 statuses[name]["chars"] = len(reference[name])
         packet = ""
         if len(reference) > 1:
@@ -186,9 +243,9 @@ class TurnPreparer:
                     break
                 if name in reference:
                     excess = len(packet) - packet_budget
-                    reference[name] = (
-                        reference[name][:-excess] if excess < len(reference[name]) else ""
-                    )
+                    cap = max(0, len(reference[name]) - excess)
+                    reference[name] = (_fit_memory_packet(reference[name], cap) if name == "memory"
+                                       else reference[name][:cap])
                     if not reference[name]:
                         reference.pop(name)
                     packet = (

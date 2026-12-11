@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from boxagent.application.event_runs import EventRuns, ExternalEventIntegration
 from boxagent.core.states import Snapshot
 from boxagent.entrypoints import engine
 from boxagent.interfaces.engine.client import EngineClient, EngineDisconnected
@@ -43,6 +44,7 @@ class FakeApplication:
     def __init__(self, publish):
         self.publish = publish
         self.state = Snapshot()
+        self.external_events: ExternalEventIntegration | None = None
         self.last_result = {"status": "idle"}
         self.closed = False
 
@@ -167,6 +169,25 @@ class EngineBoundaryTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         await self.server.close()
         self.temporary.cleanup()
+
+    async def test_wechat_listener_reports_runtime_state(self) -> None:
+        async def status() -> object:
+            return await self.client.request("wechat_listener_status")
+
+        self.assertEqual(await status(), {"state": "disabled"})
+        runs = Mock(spec=EventRuns, inbox=Mock())
+        source = Mock(status=Mock(return_value={"running": False, "error": ""}))
+        integration = ExternalEventIntegration(runs, {"wechat": source})
+        self.application.external_events = integration
+        self.assertEqual(await status(), {"state": "starting"})
+        source.status.return_value["running"] = True
+        self.assertEqual(await status(), {"state": "listening"})
+        source.status.return_value["error"] = "/private/account/fixture"
+        self.assertEqual(await status(), {"state": "unavailable"})
+        source.status.return_value["error"] = ""
+        integration.source_errors["wechat"] = "FixtureError"
+        self.assertEqual(await status(), {"state": "unavailable"})
+        runs.inbox.status.assert_not_called()
 
     async def test_engine_close_does_not_wait_for_connected_panel(self):
         await asyncio.wait_for(self.server.close(), 1)

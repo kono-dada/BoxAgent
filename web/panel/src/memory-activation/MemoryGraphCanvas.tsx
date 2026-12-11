@@ -97,7 +97,7 @@ const EDGE_COLORS: Record<string, string> = {
 const RESTING_TEAL = new THREE.Color('#164752');
 
 function shortLabel(node: MemoryNode): string {
-  const cleaned = (node.content || node.type || node.id).replace(/\s+/g, ' ').trim();
+  const cleaned = (node.label || node.content || node.type || node.id).replace(/\s+/g, ' ').trim();
   return cleaned.length > 16 ? `${cleaned.slice(0, 16)}…` : cleaned;
 }
 
@@ -571,8 +571,9 @@ export const MemoryGraphCanvas = forwardRef<MemoryGraphCanvasHandle, MemoryGraph
             for (const s of streams) {
               if (shownEdges >= 5) break;
               if (s.edge.source === state.selectedId || s.edge.target === state.selectedId) {
+                const rawSubtype = s.edge.subtype || '';
                 const label =
-                  relationNamesRef.current[s.edge.subtype || s.edge.type] ||
+                  (rawSubtype && (relationNamesRef.current[rawSubtype] || rawSubtype)) ||
                   relationNamesRef.current[s.edge.type] ||
                   s.edge.type;
                 pushPin(`edge:${s.edge.id}`, s.mid, label, 'edge');

@@ -21,12 +21,13 @@ from boxagent.application.skill_authoring import (
     is_pending_skill_confirmation,
 )
 from boxagent.application.web_research import WebResearchService
+from boxagent.application.wechat.diagnostics import WeChatDiagnostics
 from boxagent.core.events import StateEvents
 from boxagent.core.ids import new_event_id
 from boxagent.core.states import Executor, Snapshot, Voice
 from boxagent.domain.context import project_context
 from boxagent.domain.context.contracts import ContextObserver
-from boxagent.domain.context.models import LedgerEvent
+from boxagent.domain.context.models import LedgerEvent, reference_fields
 from boxagent.domain.conversation.models import InteractionContext, ProductEvent
 from boxagent.domain.conversation.service import ConversationService
 from boxagent.domain.events.models import EventBatch, EventDecision
@@ -40,6 +41,7 @@ from boxagent.domain.interaction.service import (
 )
 from boxagent.domain.memory.contracts import BackendRecord, MemoryUnavailable
 from boxagent.domain.memory.evidence import ordered_recall_sources
+from boxagent.domain.memory.models import TaskMemoryResult
 from boxagent.domain.memory.policy import require_memory_ids
 from boxagent.domain.memory.service import MemoryRecall
 from boxagent.domain.memory.visual import requests_visual_memory
@@ -133,6 +135,7 @@ class BoxAgentApplication:
         self._closed = False
         self.external_events: ExternalEventIntegration | None = None
         self.wechat_tools: WeChatToolGateway | None = None
+        self.wechat_diagnostics: WeChatDiagnostics | None = None
         self._notification_history_lock = asyncio.Lock()
 
     async def start(self) -> None:
@@ -550,15 +553,29 @@ class BoxAgentApplication:
             self.context_cache[session_id] = cached
         return {"status": "ready", "session_title": title, "source": source, **cached[1]}
 
-    async def context_entry(self, session_id: str, seq: int) -> dict[str, object]:
+    async def context_entry(
+        self, session_id: str, seq: int, *, part: str = "",
+    ) -> dict[str, object]:
         """Return the full model-visible text of one ledger entry."""
         if self.context_ledger is None or not session_id:
             return {"status": "unavailable", "content": ""}
         events, _source = await self._context_events(session_id)
         for event in events:
-            if event.seq == int(seq):
-                return {"status": "ready", "seq": event.seq,
-                        "content": str(event.data.get("content") or "")}
+            if event.seq != int(seq):
+                continue
+            content = str(event.data.get("content") or "")
+            if part:
+                if event.type != "system/message" or event.data.get("category") not in {
+                    "reference", "system_other",
+                }:
+                    break
+                value = reference_fields(content).get(part)
+                if value is None:
+                    break
+                content = value if isinstance(value, str) else json.dumps(
+                    value, ensure_ascii=False, indent=2,
+                )
+            return {"status": "ready", "seq": event.seq, "content": content}
         return {"status": "missing", "content": ""}
 
     async def memory_snapshot(
@@ -1085,11 +1102,18 @@ class BoxAgentApplication:
                 public["speech_guidance"] = (
                     "用检索原文回答。涉及多条记忆时核对人物、事件和时间。"
                     "候选 ID 仍可用于查看和删除。只用一两句，不念 ID。"
-                    "区分用户原话、画面观察和推断。"
+                    "区分用户原话、助手旧回复、任务结果、画面观察和推断。"
                 )
                 return public
             if name == "forget_memory":
                 return await self.forget_memory(data["memory_ids"])
+            if name == "curate_memory":
+                return await self.memory.curate_memory(
+                    data["instruction"],
+                    session_id=interaction.session.session_id if interaction else "",
+                    interaction_id=interaction.interaction_id if interaction else "",
+                    source_event_id=interaction.user_event.event_id if interaction else "",
+                )
             if name == "find_skill":
                 return await self.find_skills(
                     data.get("query", ""), limit=int(data.get("limit", 8)))
@@ -1132,6 +1156,12 @@ class BoxAgentApplication:
     ) -> None:
         if interaction is None:
             return
+        if outcome in {"completed", "succeeded"} and summary.strip():
+            self.memory.task_completed(TaskMemoryResult(
+                task_id=task_id, session_id=interaction.session.session_id,
+                interaction_id=interaction.interaction_id,
+                summary=summary, occurred_at=time.time(),
+            ))
         item = await self.notification_outbox.enqueue(
             session_id=interaction.session.session_id,
             interaction_id=interaction.interaction_id,

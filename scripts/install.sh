@@ -30,7 +30,7 @@ if ! pkg-config --exists portaudio-2.0; then
     exit 1
 fi
 uv python install 3.12.9
-uv sync --locked --script scripts/pet.py
+uv sync --locked
 "$script_dir/setup-jev-mem.sh"
 "$script_dir/setup-vision.sh"
 aoq_frameworks=${BOXAGENT_AOQ_SDK_DIR:-${BOXAGENT_AOQ_INSTALL_DIR:-$BOXAGENT_ROOT/.runtime/aoq-sdk/1.3.0}/frameworks}
@@ -39,7 +39,6 @@ if [ ! -d "$aoq_frameworks/AoqClientSdk.framework" ] || [ ! -d "$aoq_frameworks/
 fi
 zsh "$script_dir/download-qwen-mlx.zsh"
 bash "$script_dir/setup_vrm.sh"
-pnpm --dir web/panel install --frozen-lockfile --store-dir "$BOXAGENT_PNPM_STORE"
-pnpm --dir web/panel build
+pnpm --filter boxagent-panel build
 node web/panel/scripts/launch.cjs --prepare
 exec "$script_dir/run-pet.sh" --check-install

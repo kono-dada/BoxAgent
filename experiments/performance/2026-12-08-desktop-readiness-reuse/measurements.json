@@ -1,0 +1,91 @@
+{
+  "platform": "Darwin 27.2.1 arm64",
+  "python": "3.12.9",
+  "worktree": "boxagent-main/BoxAgent",
+  "branch": "codex/boxagent-product-test",
+  "starting_commit": "d56252b",
+  "method": "Before and after the local fix, create a fresh CodexRuntimeHost using a temporary Codex home. Three sequential create_session/start/list_apps/close leases per run, then host.close. Use the real macOS Computer Use service and its read-only inventory. A single monotonic timer measures lease acquisition and the tool call separately. No model turn or desktop write.",
+  "fields": {
+    "ready_probe": "Count of desktop_service_probe log entries per lease",
+    "tool_rpc_timeouts": "Configured MCP RPC timeout(s), seconds; these are not elapsed times.",
+    "start_ms": "Acquisition elapsed, nearest ms; 0 means less than 0.5 ms.",
+    "list_apps_ms": "User-requested native inventory elapsed, nearest ms."
+  },
+  "limitations": "Three local leases per run. The independent native service and ChatGPT were already present. No readiness timeouts occurred in either smoke run. Not a game-task end-to-end latency comparison.",
+  "before": [
+    {
+      "task": 1,
+      "pid": 43333,
+      "ready_probe": 1,
+      "tool_rpc_timeouts": [
+        4
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 1444,
+      "list_apps_ms": 215
+    },
+    {
+      "task": 2,
+      "pid": 43333,
+      "ready_probe": 1,
+      "tool_rpc_timeouts": [
+        4
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 43,
+      "list_apps_ms": 13
+    },
+    {
+      "task": 3,
+      "pid": 43333,
+      "ready_probe": 1,
+      "tool_rpc_timeouts": [
+        4
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 43,
+      "list_apps_ms": 13
+    }
+  ],
+  "after": [
+    {
+      "task": 1,
+      "pid": 44223,
+      "ready_probe": 1,
+      "tool_rpc_timeouts": [
+        8.0
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 1650,
+      "list_apps_ms": 328
+    },
+    {
+      "task": 2,
+      "pid": 44223,
+      "ready_probe": 0,
+      "tool_rpc_timeouts": [
+        120
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 0,
+      "list_apps_ms": 28
+    },
+    {
+      "task": 3,
+      "pid": 44223,
+      "ready_probe": 0,
+      "tool_rpc_timeouts": [
+        120
+      ],
+      "reconnect": 0,
+      "success": true,
+      "start_ms": 0,
+      "list_apps_ms": 22
+    }
+  ]
+}

@@ -39,7 +39,9 @@ def test_deep_recall_delivers_scoped_dialogue_support_without_a_reader() -> None
     assert [s["id"] for s in raw["supporting_memories"]] == ["b"]
     assert reply.content_narrative in raw["evidence"]
     assert raw["trace"]["supporting_memory_ids"] == ["b"]
-    assert "supporting_memories" not in worker.handle({**request, "mode": "direct"})
+    direct = worker.handle({**request, "mode": "direct"})
+    assert [row["id"] for row in direct["supporting_memories"]] == ["b"]
+    assert reply.content_narrative in direct["evidence"]
 
     backend = AsyncMock(spec=MemoryBackend)
     backend.query.return_value = raw

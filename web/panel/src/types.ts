@@ -7,6 +7,11 @@ export interface Entry {
   tokens: number;
   preview: string;
   time?: number;
+  referencePart?: string;
+}
+export interface ReferencePacket {
+  entry: Entry;
+  parts: { category: string; tokens: number; preview: string }[];
 }
 export interface Composition {
   key: string;
@@ -42,6 +47,7 @@ export interface ContextSnapshot {
   totals: { tokens: number; entries: number };
   entries: Entry[];
   provider_entries: Entry[];
+  reference_packets?: Record<string, ReferencePacket>;
   composition: Composition[];
   requests: RequestSnapshot[];
   turns: Turn[];
@@ -56,9 +62,10 @@ export interface TimelineEvent {
 }
 export interface MemoryNode {
   id: string;
+  label?: string;
   type: string;
   content: string;
-  timestamp?: string;
+  timestamp?: string | null;
   source?: string;
   metadata?: RecordData;
 }
@@ -109,12 +116,61 @@ export interface MemoryTopicCard {
   source_ids: string[];
   resolved_source_ids: string[];
 }
+
+export type MemoryCurationStatus = 'queued' | 'running' | 'completed' | 'failed';
+
+export type MemoryAdmissionStatus = 'admitted' | 'rejected';
+export type MemoryAdmissionRole = 'user' | 'assistant' | 'task';
+
+export interface MemoryAdmissionRecord {
+  job_id: string;
+  status: MemoryAdmissionStatus;
+  role?: MemoryAdmissionRole;
+  occurred_at: number;
+  session_id: string;
+  source_event_id: string;
+  memory_id: string;
+  content: string;
+  score: number | null;
+  reason: string;
+  signals: Record<string, number>;
+}
+
+export interface MemoryCurationForgotten {
+  id: string;
+  content: string;
+}
+
+export interface MemoryCurationProfileChange {
+  path: string;
+  value: unknown;
+}
+
+export interface MemoryCurationRecord {
+  job_id: string;
+  status: MemoryCurationStatus;
+  instruction: string;
+  session_id: string;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+  reason: string;
+  forgotten: MemoryCurationForgotten[];
+  remembered_id: string;
+  remembered_text: string;
+  profile_changed: MemoryCurationProfileChange[];
+  profile_removed: string[];
+  error: string;
+}
+
 export interface MemoryGraph {
   nodes: MemoryNode[];
   edges: MemoryEdge[];
   profile?: MemoryProfileSnapshot;
   claims?: MemoryClaim[];
   cards?: MemoryTopicCard[];
+  curations?: MemoryCurationRecord[];
+  admissions?: MemoryAdmissionRecord[];
   statistics?: {
     node_count: number;
     edge_count: number;
@@ -122,6 +178,8 @@ export interface MemoryGraph {
     claim_count?: number;
     active_claim_count?: number;
     card_count?: number;
+    curation_count?: number;
+    admission_count?: number;
   };
 }
 export interface ActivationNode {
@@ -348,11 +406,16 @@ export interface TrayMenuModel {
 }
 export interface PanelBridge extends Bridge {
   openSetup?(): void;
+  wechatRepair?(method: WeChatRepairMethod): Promise<WeChatRepairSnapshot>;
+  onWeChatRepair?(callback: (snapshot: WeChatRepairSnapshot) => void): () => void;
   errors(): Promise<RecordData[]>;
   onState(callback: (state: RuntimeState) => void): () => void;
   onCamera(callback: (state: CameraSnapshot) => void): () => void;
   onEvent(
-    callback: (event: { type: string; state?: RuntimeState; activation?: MemoryActivation }) => void,
+    callback: (event: {
+      type: string; state?: RuntimeState; activation?: MemoryActivation; curation?: MemoryCurationRecord;
+      admission?: MemoryAdmissionRecord;
+    }) => void,
   ): () => void;
   onDesktop(
     callback: (
@@ -398,3 +461,4 @@ export interface PetFrame {
   state: string;
   pointer: number[];
 }
+import type { WeChatRepairMethod, WeChatRepairSnapshot } from './onboarding/types';

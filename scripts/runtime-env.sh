@@ -25,7 +25,6 @@ fi
 : "${UV_PYTHON_BIN_DIR:=$UV_PYTHON_INSTALL_DIR/bin}"
 : "${HF_HOME:=$BOXAGENT_ROOT/.runtime/cache/huggingface}"
 : "${XDG_CACHE_HOME:=$BOXAGENT_ROOT/.runtime/cache/xdg}"
-: "${BOXAGENT_PNPM_STORE:=$BOXAGENT_ROOT/.runtime/cache/pnpm}"
 : "${BOXAGENT_PERCEPTION_PYTHON:=$BOXAGENT_ROOT/.runtime/vision-venv/bin/python}"
 : "${BOXAGENT_PERCEPTION_MODEL:=$BOXAGENT_ROOT/.runtime/models/qwen3.5-0.8b-mlx}"
 : "${BOXAGENT_JEV_MEM_PYTHON:=${BOXAGENT_JEV_MEMORY_PYTHON:-${BOXAGENT_JEV_MEM_VENV:-${BOXAGENT_JEV_MEMORY_VENV:-$BOXAGENT_ROOT/.runtime/jev-mem-venv}}/bin/python}}"

@@ -48,7 +48,7 @@ async function runSmoke(window) {
     check(await js(`Boolean(document.querySelector('.empty-state'))`), 'disconnected state has recovery action');
     await capture('disconnected');
     await navigate('settings');
-    check(await js(`document.querySelectorAll('.settings-category').length === 5`), 'settings categories remain available offline');
+    check(await js(`document.querySelectorAll('.settings-category').length === 6`), 'settings categories remain available offline');
     await capture('settings-offline');
   } else {
     await navigate('context');
@@ -220,7 +220,7 @@ async function runSmoke(window) {
     await js(`document.getElementById('page').scrollTop=150`);
     const settingsReturnScroll=await js(`document.getElementById('page').scrollTop`);
     await navigate('settings');
-    check(await js(`document.querySelectorAll('.settings-category').length===5 && document.getElementById('settings-button').getAttribute('aria-expanded')==='true'`),'settings overview exposes all five categories');
+    check(await js(`document.querySelectorAll('.settings-category').length===6 && document.getElementById('settings-button').getAttribute('aria-expanded')==='true'`),'settings overview exposes all six categories');
     await capture('settings');
     window.setContentSize(760,680); await new Promise(resolve=>setTimeout(resolve,150));
     check(await js(`document.getElementById('page').scrollWidth <= document.getElementById('page').clientWidth && document.body.scrollWidth <= innerWidth`),'settings fits narrow window');

@@ -10,7 +10,7 @@ cd "$BOXAGENT_ROOT"
 # fingerprint changed, so a source checkout never silently launches stale UI.
 panel_dir="$BOXAGENT_ROOT/web/panel"
 panel_marker="$panel_dir/dist/.source-fingerprint"
-if [ -d "$panel_dir/src" ]; then
+if [ -z "${VITE_DEV_SERVER_URL:-}" ] && [ -d "$panel_dir/src" ]; then
     panel_fingerprint=$(
         {
             find "$panel_dir/src" -type f -exec cksum {} \;
@@ -39,7 +39,7 @@ if [ -d "$panel_dir/src" ]; then
             exit 1
         fi
         printf '%s\n' '检测到伙伴界面更新，正在构建…'
-        pnpm --dir "$panel_dir" run build
+        pnpm --filter boxagent-panel build
         printf '%s\n' "$panel_fingerprint" > "$panel_marker"
     fi
 fi
@@ -68,7 +68,15 @@ if ! "$runtime_python" -I -c 'import sys; raise SystemExit(sys.version_info[:2] 
 fi
 UV_PYTHON=$runtime_python
 export UV_PYTHON
-if [ "${1:-}" = --check-install ]; then
-    exec uv run --offline --no-python-downloads --no-sync --locked --script scripts/pet.py "$@"
-fi
-exec uv run --no-python-downloads --locked --script scripts/pet.py "$@"
+for launcher_arg in "$@"; do
+    if [ "$launcher_arg" = --check-install ]; then
+        exec uv run --offline --no-python-downloads --no-sync --locked python scripts/pet.py "$@"
+    fi
+done
+for launcher_arg in "$@"; do
+    case "$launcher_arg" in
+        --check|--check-context|--check-ui|--check-vrm-ui|--check-pet-size-ui|--smoke-desktop|--smoke)
+            exec uv run --no-python-downloads --locked python scripts/pet.py "$@" ;;
+    esac
+done
+exec uv run --no-python-downloads --locked boxagent "$@"

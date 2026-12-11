@@ -1,0 +1,7 @@
+packages:
+  - web/panel
+  - web/vrm
+
+allowBuilds:
+  electron: true
+  esbuild: true

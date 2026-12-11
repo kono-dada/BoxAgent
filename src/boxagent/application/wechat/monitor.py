@@ -34,27 +34,28 @@ class WeChatMonitor:
         return self._job is not None and not self._job.done()
 
     async def poll_once(self) -> int:
-        self.last_error = ""
         if self.sink is None:
             raise ValueError("Configure an EventSink before starting monitoring")
         if self._source is None:
             self._source = await asyncio.to_thread(self.factory)
         count = await asyncio.to_thread(self._source.poll)
         pending = await asyncio.to_thread(self._source.pending)
+        error_code = ""
         for item in pending:
             accepted = False
             try:
                 receipt = await self.sink.accept(item.event)
                 accepted = receipt.accepted and receipt.event_id == item.event.event_id
                 if not accepted:
-                    self.last_error = "event_sink_not_accepted"
+                    error_code = "event_sink_not_accepted"
                     logger.warning("EventSink did not durably accept the exact WeChat event")
             except Exception as error:
-                self.last_error = type(error).__name__
+                error_code = type(error).__name__
                 logger.exception("WeChat event sink failed; retaining source outbox record")
             await asyncio.to_thread(
                 self._source.acknowledge, item.event.event_id, accepted=accepted
             )
+        self.last_error = error_code
         return count
 
     async def start(self) -> None:

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
+from boxagent.application.wechat.diagnostics import CheckKind, unavailable
 from boxagent.core import file_lock as fcntl
 from boxagent.interfaces.engine.protocol import PROTOCOL_VERSION, STREAM_LIMIT, decode, encode
 
@@ -188,6 +189,18 @@ class EngineServer:
         if method == "external_events_status":
             integration = application.external_events
             return await integration.status() if integration else {"enabled": False}
+        if method == "wechat_listener_status":
+            integration = application.external_events
+            return {"state": integration.source_state("wechat") if integration else "disabled"}
+        if method == "wechat_check":
+            kind = params.get("kind")
+            if kind not in ("reading", "sending"):
+                raise ValueError("invalid_wechat_check")
+            selected: CheckKind = "reading" if kind == "reading" else "sending"
+            diagnostics = application.wechat_diagnostics
+            if diagnostics is None:
+                return unavailable(selected, "wechat_check_platform_unavailable")
+            return await diagnostics.run(selected)
         if method in {"camera_start", "camera_frame", "camera_stop"}:
             camera = application.camera
             if camera is None:
@@ -270,8 +283,11 @@ class EngineServer:
             return await application.context_snapshot(
                 str(params.get("session_id") or ""))
         if method == "context_entry":
-            return await application.context_entry(
-                str(params.get("session_id") or ""), int(params.get("seq") or 0))
+            session_id = str(params.get("session_id") or "")
+            seq = int(params.get("seq") or 0)
+            if part := params.get("part"):
+                return await application.context_entry(session_id, seq, part=str(part))
+            return await application.context_entry(session_id, seq)
         if method == "memory_snapshot":
             return await application.memory_snapshot(**params)
         if method == "memory_activation":

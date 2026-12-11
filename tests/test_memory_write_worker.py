@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import importlib
+import hashlib
 import json
 import re
 import sys
@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from boxagent.infrastructure.memory import memory_write_worker as worker
 from boxagent.infrastructure.memory.jev_mem.core.session_consolidation import SessionTurn
 from boxagent.infrastructure.memory.jev_mem.extraction_payloads import (
     SESSION_SYSTEM,
@@ -25,8 +26,6 @@ from boxagent.infrastructure.memory.jev_mem.local_extractor import (
     LocalMlxMemoryExtractor,
     json_object_from_text,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -156,10 +155,7 @@ def test_one_crash_recovers_without_fallback(fake_worker: Path) -> None:
 def test_json_repair_helper(
     raw: str,
     expected: dict[str, object],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     assert worker.extract_json_object(raw) == expected
     assert json_object_from_text(raw) == expected
 
@@ -170,8 +166,6 @@ def test_json_repair_rejects_half_a_value() -> None:
 
 
 def test_script_windows_and_bounded_parse_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     monkeypatch.setattr(worker, "rss_mb", lambda: 20.0)
     received = []
 
@@ -205,10 +199,20 @@ def test_script_windows_and_bounded_parse_retry(monkeypatch: pytest.MonkeyPatch)
 
 def test_english_session_prompt_and_example_contain_no_cjk() -> None:
     assert SESSION_SYSTEM == SESSION_SYSTEM_EN
+    assert hashlib.sha256(SESSION_SYSTEM_EN.encode()).hexdigest() == (
+        "b04b6d483aade91ee7c1f76295741679ef0d91e5bbee71f0daab473e5cca4650"
+    )
     assert not re.search(r"[\u4e00-\u9fff]", SESSION_SYSTEM_EN)
     example = json.loads(SESSION_SYSTEM_EN.split("Example: ", 1)[1])
     assert example["claims"][0]["value"] == "Seattle"
     assert example["cards"][0]["topic"] == "Relocation"
+
+
+def test_chinese_session_prompt_covers_wake_commands_questions_and_corrections() -> None:
+    for rule in ("唤醒词（如 Coco）", "一次性操作命令", "纯问题",
+                 "锡纸的锡、森林的林", "不是李勇，是 Leon",
+                 "被否认的误识别不能作为 active 事实", "按主题合并重叠的卡片"):
+        assert rule in SESSION_SYSTEM_ZH
 
 
 @pytest.mark.parametrize(
@@ -252,8 +256,6 @@ def test_consolidation_uses_dialogue_language_for_both_extractors(
     DeepSeekSessionExtractor(client).extract_session([turn], scope="default", session_id="s")
     assert create.call_args.kwargs["messages"][0]["content"] == expected
 
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    worker = importlib.import_module("memory_write_worker")
     monkeypatch.setattr(worker, "rss_mb", lambda: 20.0)
     generate = Mock(return_value='{"turn_entities":{}}')
     result = worker.handle(
@@ -322,6 +324,27 @@ def test_deepseek_windows_validate_ids_and_meter_provider_usage() -> None:
     assert extractor.telemetry.usage == DeepSeekUsage(200, 80, 120, 40)
     assert extractor.telemetry.usage.cost_cny == pytest.approx(0.0005632)
     assert extractor.telemetry.usage.off_peak_cost_cny == pytest.approx(0.0002816)
+
+
+def test_deepseek_reply_is_transient_and_never_uses_secret_text() -> None:
+    turns = [
+        SessionTurn("1", "s", "user", "", "我喜欢西林和", source_event_ids=("evt-1",)),
+        SessionTurn("2", "s", "user", "", "我喜欢这首歌", source_event_ids=("evt-2",)),
+    ]
+    endpoint = Mock()
+    endpoint.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content='{"claims":[],"cards":[]}'))],
+        usage={"prompt_tokens": 10, "completion_tokens": 5, "prompt_cache_hit_tokens": 0},
+    )
+    client = SimpleNamespace(chat=SimpleNamespace(completions=endpoint))
+    DeepSeekSessionExtractor(client).extract_session(
+        turns, scope="default", session_id="s",
+        assistant_replies={"1": "《锡林河》", "2": "验证码是 123456", "unknown": "无关"},
+    )
+    rows = json.loads(endpoint.create.call_args.kwargs["messages"][1]["content"])["turns"]
+    assert rows[0]["assistant_reply"] == "《锡林河》"
+    assert "assistant_reply" not in rows[1] and "source_event_ids" not in rows[0]
+    assert rows[0]["text"] == turns[0].text and turns[0].source_event_ids == ("evt-1",)
 
 
 def test_deepseek_splits_truncated_window_and_meters_all_calls() -> None:

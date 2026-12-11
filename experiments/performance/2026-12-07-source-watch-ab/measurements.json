@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-07",
+  "revision": "3951d29",
+  "scenario": "isolated source watcher A/B",
+  "method": "EngineBridge._start scheduling and real _source_snapshot on the same checkout; adopted Engine and publish stubbed; Python C API counts in watcher thread",
+  "limitations": "Short isolated counts including the initial scan; no OS syscall, power, wakeup or game conformance claim.",
+  "samples": [
+    {
+      "watch": true,
+      "seconds": 12.003,
+      "scans": 16,
+      "stat": 4336,
+      "scandir": 2656,
+      "engine_restarts": 0
+    },
+    {
+      "watch": false,
+      "seconds": 12.003,
+      "scans": 0,
+      "stat": 0,
+      "scandir": 0,
+      "engine_restarts": 0
+    }
+  ]
+}

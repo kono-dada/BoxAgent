@@ -13,7 +13,7 @@ Electron 主进程管理透明桌宠、React 对话小窗和按需创建的伙�
 
 图标源位于 `public/brand/`：白底、奶油色小猫从纸盒探头的 SVG，PNG / ICNS 用于 Dock/控制台，单色 template 图标用于菜单栏。执行 `pnpm exec electron scripts/render-icons.cjs` 可离线重新导出。MiraJelly 的命名、Dock 与 template 图标处理作为实现参考，未复制其图标。
 
-开发时 `pnpm --dir web/panel build` 检查 TypeScript 并构建页面入口；`pnpm --dir web/panel start` 可独立打开只连接 Engine 的控制台。独立模式的桌面专属功能提示启动完整桌宠。完整 `.command` 启动会比较前端源码指纹，仅在源码变化时自动构建，避免复用旧 `dist`；无变化时直接启动。安装脚本包含前端依赖与构建，日志在 `<数据目录>/logs/desktop-service.log`；Engine 日志尊重 `--log-dir`。
+开发时 `pnpm --filter boxagent-panel build` 检查 TypeScript 并构建页面入口；`pnpm --filter boxagent-panel start` 可独立打开只连接 Engine 的控制台。独立模式的桌面专属功能提示启动完整桌宠。仓库根目录的 `pnpm dev` 使用 Vite 热更新打开控制台，`pnpm dev --desktop` 打开完整桌宠。React 和 CSS 修改即时生效。Electron 主进程或 preload 变更需要重新启动对应桌面进程。完整 `.command` 启动会比较前端源码指纹，仅在源码变化时自动构建，避免复用旧 `dist`；无变化时直接启动。安装脚本包含前端依赖与构建，日志在 `<数据目录>/logs/desktop-service.log`；Engine 日志尊重 `--log-dir`。
 
 统一使用 React 18 + TypeScript + Vite，自定义 CSS，关系图使用 vis-network；消息使用 react-markdown + remark-gfm，禁止原始 HTML。VRM 复用 `web/vrm` 的 Three.js / three-vrm 播放器。
 
@@ -44,9 +44,9 @@ Electron 主进程管理透明桌宠、React 对话小窗和按需创建的伙�
 默认连接 `.runtime/pet/engine.sock`；`BOXAGENT_DATA_DIR` 可指定其他目录。
 
 ```bash
-pnpm --dir web/panel test
-pnpm --dir web/panel run build
-pnpm --dir web/panel exec electron . --smoke
+pnpm --filter boxagent-panel test
+pnpm --filter boxagent-panel run build
+pnpm --filter boxagent-panel exec electron . --smoke
 ```
 
 测试覆盖 socket/事件结构、历史请求重建与真实 Electron 交互，截图和报告保存到 `/tmp/boxagent-panel-visual/` 后退出。`BOXAGENT_PANEL_CAPTURE_DIR` 可改输出目录。使用不存在的 `BOXAGENT_DATA_DIR` 可检查离线状态。
@@ -78,9 +78,9 @@ React 对话小窗在上滑阅读历史时显示右下角的「回到最新消�
 隔离写入验收使用真实 Electron 渲染器和 IPC 替身，不修改实际会话/Skill：
 
 ```bash
-pnpm --dir web/panel exec electron tests/feature-smoke.cjs
-pnpm --dir web/panel exec electron tests/lifecycle-smoke.cjs
-pnpm --dir web/panel exec electron tests/avatar-bridge-smoke.cjs
+pnpm --filter boxagent-panel exec electron tests/feature-smoke.cjs
+pnpm --filter boxagent-panel exec electron tests/lifecycle-smoke.cjs
+pnpm --filter boxagent-panel exec electron tests/avatar-bridge-smoke.cjs
 ```
 
 完整菜单映射与验证见 [菜单功能迁移验收](../../docs/需求/2026-10-12-菜单功能迁移验收.md)。
@@ -94,7 +94,7 @@ pnpm --dir web/panel exec electron tests/avatar-bridge-smoke.cjs
 全部 AppKit 窗口代码已删除；macOS 截屏、音频与 Computer Use 仍使用既有后端能力。
 
 ```bash
-pnpm --dir web/panel exec electron tests/preferences-smoke.cjs
+pnpm --filter boxagent-panel exec electron tests/preferences-smoke.cjs
 ```
 
 ## 与后端的连接
@@ -109,7 +109,7 @@ pnpm --dir web/panel exec electron tests/preferences-smoke.cjs
 完整桌面迁移隔离验收：
 
 ```bash
-pnpm --dir web/panel exec electron tests/desktop-smoke.cjs
+pnpm --filter boxagent-panel exec electron tests/desktop-smoke.cjs
 ```
 
 使用真实 Electron Host、VRM 与 Python 资源服务、替身 Engine。覆盖窗口生命周期、换装失败保留、缩放、消息 Markdown / 滚动、会话草稿、任务授权 / 停止、语音开关 IPC、拖动和单实例；不启用真实音频、模型或电脑操作。截图在忽略目录 `artifacts/electron-desktop/`。

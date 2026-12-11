@@ -22,6 +22,7 @@ class DecisionAdvice:
     p_action: float
     p_status: float | None = None
     p_conversation: float | None = None
+    p_end_voice: float | None = None
 
     @classmethod
     def from_payload(cls, value: object) -> "DecisionAdvice | None":
@@ -31,7 +32,12 @@ class DecisionAdvice:
         if action is None:
             return None
         return cls(action, probability(value.get("p_status")),
-                   probability(value.get("p_conversation")))
+                   probability(value.get("p_conversation")),
+                   probability(value.get("p_end_voice")))
+
+    @property
+    def ends_voice(self) -> bool:
+        return self.p_end_voice is not None and self.p_end_voice >= .9
 
     @property
     def exclusion(self) -> Literal["conversation", "status"] | None:

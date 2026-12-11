@@ -326,6 +326,184 @@ test('flow state is validated and persisted without capabilities or credentials'
   assert.equal((await readState(file)).step, 'providers');
   assert.deepEqual(Object.keys(await readState(file)).sort(), ['version', 'completed', 'step', 'completedAt'].sort());
 });
+test('refreshing inline WeChat repair does not navigate the wizard or restart the Engine', async t => {
+  const { data, credentials } = await fixture(t);
+  let refreshes = 0;
+  const coordinator = new StartupCoordinator({
+    paths: { data, root: data, packaged: true }, credentials,
+    permissions: { snapshot: () => ({}) },
+    wechat: { snapshot: () => ({}), refresh: async () => { refreshes++; } },
+    ensureEngine: async () => assert.fail('repair navigation must not start the Engine'),
+    stopEngine: async () => assert.fail('repair navigation must not stop the Engine'),
+    enterDesktop: async () => {}, broadcast: () => {},
+  });
+  coordinator.state = { version: 1, completed: true, step: 'ready', completedAt: '2026-12-06T00:00:00Z' };
+  await atomicWrite(coordinator.stateFile, coordinator.state);
+  const result = await coordinator.request('wechat-refresh');
+  assert.equal(result.error, '');
+  assert.equal(result.onboarding.step, 'ready');
+  assert.equal(refreshes, 1);
+  assert.equal((await readState(coordinator.stateFile)).step, 'ready');
+});
+test('normal desktop can authorize a separate WeChat account using the shared setup operations', async t => {
+  const { data, credentials } = await fixture(t);
+  const { DevWeChatRepair, withDevWeChat } = require('../startup/dev-wechat.cjs');
+  const events = [];
+  const root = path.join(data, 'db_storage');
+  const material = '{"keys":{"fixture.db":"' + 'a'.repeat(64) + '"}}';
+  const base = { BOXAGENT_WECHAT_ENABLED: '1', BOXAGENT_WECHAT_KEYS: '/legacy/report', BOXAGENT_WECHAT_DB_ROOT: '/legacy/account',
+    BOXAGENT_WECHAT_KEY_MATERIAL: 'legacy', DEEPSEEK_API_KEY: 'unrelated' };
+  let verified = false;
+  let engineBusy = false;
+  const wechat = {
+    snapshot: () => ({ reading: { state: verified ? 'ready' : 'missing' }, listening: { state: verified ? 'ready' : 'missing' } }),
+    useExisting: async app => { events.push('replica'); await credentials.save({ BOXAGENT_WECHAT_APP: app }); },
+    currentAccount: async () => root,
+    resetAccountChecks: () => { verified = false; },
+    capture: async () => {
+      events.push('capture');
+      assert.equal((await credentials.load()).BOXAGENT_WECHAT_DB_ROOT, root);
+      await credentials.save({ BOXAGENT_WECHAT_KEY_MATERIAL: material });
+    },
+    verify: async (_signal, native) => { events.push(native ? 'dry-run' : 'verify'); },
+  };
+  const controller = new DevWeChatRepair({ paths: { python: process.execPath }, credentials, wechat,
+    broadcast: () => {}, pause: async () => { events.push('pause'); }, apply: async () => {
+      events.push('apply');
+      if (engineBusy) throw Error('wechat_repair_engine_busy');
+    } });
+  assert.equal(await controller.environment(base), base);
+  assert.equal(withDevWeChat(base, { BOXAGENT_WECHAT_ENABLED: '0' }).BOXAGENT_WECHAT_ENABLED, '0');
+  const app = path.join(data, 'WeChat-BoxAgent.app');
+  await controller.request('wechat-use-existing', { app });
+  const account = await controller.request('wechat-current-account');
+  assert.equal(account.credentials.wechatAccountSelected, true);
+  assert.equal(account.credentials.wechatConfigured, false);
+  assert.deepEqual(await controller.environment(base), {
+    ...base, BOXAGENT_WECHAT_ENABLED: '0', BOXAGENT_WECHAT_APP: app, BOXAGENT_WECHAT_DB_ROOT: root,
+    BOXAGENT_WECHAT_KEY_MATERIAL: '', BOXAGENT_WECHAT_KEYS: '', BOXAGENT_WECHAT_LLDB: '', BOXAGENT_WECHAT_CONFIG_MANAGED: '1',
+  });
+  assert.equal((await controller.request('wechat-enable')).error, 'wechat_validation_failed');
+  events.length = 0;
+  assert.equal((await controller.request('wechat-capture')).credentials.wechatConfigured, true);
+  await controller.request('wechat-native');
+  verified = true;
+  assert.equal((await controller.request('wechat-enable')).credentials.wechatEnabled, true);
+  assert.equal((await controller.environment(base)).BOXAGENT_WECHAT_KEY_MATERIAL, material);
+  assert.deepEqual(events, ['pause', 'capture', 'apply', 'pause', 'dry-run', 'apply', 'verify', 'apply']);
+  engineBusy = true;
+  const pending = await controller.request('wechat-disable');
+  assert.equal(pending.credentials.wechatEnabled, false);
+  assert.equal(pending.applyPending, true);
+  assert.equal(pending.error, 'wechat_repair_engine_busy');
+  engineBusy = false;
+  assert.equal((await controller.request('wechat-apply')).applyPending, false);
+});
+test('cancelling a desktop sign-in restores the Engine and never enables WeChat', async t => {
+  const { credentials } = await fixture(t);
+  const { DevWeChatRepair } = require('../startup/dev-wechat.cjs');
+  let started, restarts = 0;
+  const capturing = new Promise(resolve => { started = resolve; });
+  const controller = new DevWeChatRepair({ paths: { python: process.execPath }, credentials, broadcast: () => {},
+    pause: async () => {}, apply: async () => { restarts++; }, wechat: {
+      snapshot: () => ({}),
+      capture: async signal => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Error('private fixture message')), { once: true });
+        started();
+      }),
+    },
+  });
+  const login = controller.request('wechat-capture');
+  await capturing;
+  await controller.request('cancel');
+  const result = await login;
+  assert.equal(result.error, 'cancelled');
+  assert.equal(result.busy, false);
+  assert.equal(result.credentials.wechatEnabled, false);
+  assert.equal(restarts, 1);
+});
+test('WeChat preflight history survives restart and follows the current authorization', async t => {
+  const { data, credentials } = await fixture(t);
+  const { WeChatSetup } = require('../startup/wechat.cjs');
+  const originalRoot = path.join(data, 'account-one', 'db_storage');
+  const material = JSON.stringify({ keys: { 'message/message_0.db': 'a'.repeat(64) } });
+  const paths = { data, root: data, runtime: data };
+  const setup = new WeChatSetup(paths, credentials);
+  await credentials.save({
+    BOXAGENT_WECHAT_DB_ROOT: originalRoot, BOXAGENT_WECHAT_KEY_MATERIAL: material,
+  });
+  assert.deepEqual(await setup.latestPreflights(), {});
+  const ready = { state: 'ready', code: '' };
+  await Promise.all([
+    setup.trackPreflight('reading', async () => ({ reading: ready, listening: ready })),
+    setup.trackPreflight('sending', async () => ({ sending: ready, text: 'private content' })),
+  ]);
+  const reopened = new WeChatSetup(paths, credentials);
+  const saved = await reopened.latestPreflights();
+  assert.deepEqual(Object.keys(saved), ['reading', 'listening', 'sending']);
+  assert.ok(Object.values(saved).every(value => value.state === 'ready' && value.checked_at > 0));
+  const file = await fs.readFile(reopened.preflightFile, 'utf8');
+  for (const privateValue of [originalRoot, material, 'a'.repeat(64), 'private content']) {
+    assert.ok(!file.includes(privateValue));
+  }
+  await credentials.save({ BOXAGENT_WECHAT_ENABLED: '1' });
+  assert.deepEqual(await reopened.latestPreflights(), saved);
+  await assert.rejects(reopened.trackPreflight('sending', async () => {
+    throw Error('failed');
+  }), /failed/);
+  const failed = await reopened.latestPreflights();
+  assert.equal(failed.sending.state, 'unavailable');
+  assert.deepEqual(failed.reading, saved.reading);
+  await reopened.trackPreflight('reading', async () => {
+    await credentials.save({ BOXAGENT_WECHAT_DB_ROOT: path.join(data, 'account-two', 'db_storage') });
+    return { reading: ready, listening: ready };
+  });
+  assert.deepEqual(await reopened.latestPreflights(), {});
+  await credentials.save({ BOXAGENT_WECHAT_DB_ROOT: originalRoot });
+  assert.deepEqual(await reopened.latestPreflights(), failed);
+  await credentials.save({ BOXAGENT_WECHAT_KEY_MATERIAL: material.replace('aaaa', 'bbbb') });
+  assert.deepEqual(await reopened.latestPreflights(), {});
+});
+
+test('WeChat account and app paths come from the host picker', async t => {
+  const { data } = await fixture(t);
+  const { wechatAction } = require('../startup/wechat-actions.cjs');
+  const root = path.join(data, 'db_storage');
+  await fs.mkdir(root);
+  const options = { app: { getPath: () => data },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) } };
+  for (const method of ['wechat-account', 'wechat-use-existing', 'wechat-prepare'])
+    await assert.rejects(wechatAction({ ...options, method }), /invalid_setup_method/);
+  assert.deepEqual(await wechatAction({ ...options, method: 'wechat-choose-account' }),
+    { method: 'wechat-account', params: { root: await fs.realpath(root) } });
+  assert.deepEqual(await wechatAction({ ...options, method: 'wechat-current-account' }),
+    { method: 'wechat-current-account', params: {} });
+});
+test('QR sign-in selects the new account even when a previous account was enabled', async t => {
+  const { data, credentials } = await fixture(t);
+  const { WeChatSetup } = require('../startup/wechat.cjs');
+  const previous = path.join(data, 'previous/db_storage');
+  const current = path.join(data, 'current/db_storage');
+  const saved = { BOXAGENT_WECHAT_DB_ROOT: previous, BOXAGENT_WECHAT_ENABLED: '1' };
+  await credentials.save(saved);
+  const roots = [];
+  const setup = new WeChatSetup({ data, root: data, runtime: data }, credentials, {
+    execute: async (_path, _args, options) => {
+      const request = JSON.parse(options.input);
+      roots.push(request.root);
+      return JSON.stringify({ ok: true, result: { root: request.root || current, material: { 'session/session.db': 'a'.repeat(64) } } });
+    },
+  });
+  const { signal } = new AbortController();
+  await setup.capture(signal);
+  assert.equal((await credentials.load()).BOXAGENT_WECHAT_DB_ROOT, current);
+  assert.equal((await credentials.summary()).wechatEnabled, false);
+  await credentials.save(saved);
+  await setup.capture(signal, true);
+  assert.equal((await credentials.load()).BOXAGENT_WECHAT_DB_ROOT, previous);
+  assert.equal((await credentials.summary()).wechatEnabled, true);
+  assert.deepEqual(roots, ['', previous]);
+});
 test('cancelled subprocess is reaped even when it handles termination with a zero exit', async () => {
   const { run } = require('../startup/process.cjs');
   const controller = new AbortController();

@@ -221,30 +221,19 @@ web/
 
 ## 开发与测试
 
-Python 依赖由 `uv.lock` 固定。日常开发可运行 `uv sync --locked`，
-用 `uv run --locked boxagent --help` 检查已注册的桌宠命令。
+桌宠宿主使用 `pyproject.toml` 声明依赖，安装、开发启动和打包共用 `uv.lock`。
+首次准备开发环境见[本机环境准备](docs/setup.md)。
 
 ```sh
-# 与 CI 一致的 Python 检查
-uv run --locked ruff check
-uv run --locked mypy
-uv run --locked pytest
-uvx --from pyright==1.1.414 pyright --pythonpath "$(uv python find)"
-
-# 本地替身检查，不调用模型或操作其他应用
-uv run --script scripts/pet.py --check
-
-# 原生 UI 检查
-uv run --script scripts/pet.py --check-ui
-
-# 控制台构建与前端测试
-pnpm --dir web/panel install
-pnpm --dir web/panel build
-pnpm --dir web/panel test
-
-# 打开控制台（需先启动桌宠，或独立 Engine）
-pnpm --dir web/panel start
+make dev                       # 从构建产物启动 BoxAgent Dev
+pnpm dev                       # 伙伴控制台，实时加载前端改动
+pnpm dev --desktop             # 完整桌宠，实时加载前端改动
+make check                     # Python 检查、面板与 VRM 构建和测试
+./scripts/run-pet.sh --check-ui # 原生桌宠界面检查
 ```
+
+发布时在 `pyproject.toml` 更新产品版本，再运行 `make sync-version` 同步
+Electron 清单和 Python 锁文件。CI 与 macOS 打包会检查清单版本一致性。
 
 Ruff 的六组规则覆盖第一方 Python 文件。mypy 对 `src/` 和 CLI 冒烟测试启用
 `strict`。`uv run --locked ruff format <文件>` 可按 100 字符、双引号和空格缩进格式化指定文件。

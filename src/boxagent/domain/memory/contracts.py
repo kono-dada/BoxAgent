@@ -1,9 +1,9 @@
 """Ports owned by the Memory bounded context."""
 
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
-from boxagent.domain.memory.models import MemoryIngestionJob
+from boxagent.domain.memory.models import MemoryIngestionJob, TaskMemoryResult
 
 type BackendRecord = dict[str, Any]
 
@@ -28,6 +28,17 @@ class MemoryBackend(Protocol):
     async def forget(self, memory_ids: list[str]) -> BackendRecord: ...
     async def save(self) -> BackendRecord: ...
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class AssistantObservationBackend(Protocol):
+    async def observe_assistant_message(self, observation: BackendRecord, *,
+                                        user_text: str) -> BackendRecord: ...
+
+
+@runtime_checkable
+class TaskResultBackend(Protocol):
+    async def record_task_result(self, result: TaskMemoryResult) -> BackendRecord: ...
 
 
 class MemoryJobStore(Protocol):

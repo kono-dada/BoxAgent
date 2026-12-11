@@ -24,6 +24,7 @@ const {
   linkedFrames,
   clampFrames,
 } = require("./layout.cjs");
+const { createPageLoader } = require("../startup/renderer.cjs");
 const { WindowGeometry } = require("./window-geometry.cjs");
 const { MusicMonitor } = require("./music-monitor.cjs");
 const { WAKE_PHRASE, WakeWord, wakeReply } = require("./wake-word.cjs");
@@ -49,6 +50,7 @@ class DesktopHost {
     showCamera,
     broadcast,
     registerWindow,
+    loadPage = createPageLoader(path.resolve(__dirname, "..")),
     wakeAllowed = () => true,
   }) {
     Object.assign(this, {
@@ -60,6 +62,7 @@ class DesktopHost {
       showCamera,
       broadcast,
       registerWindow,
+      loadPage,
       wakeAllowed,
     });
     this.state = {};
@@ -88,6 +91,7 @@ class DesktopHost {
     this.windows = new Map();
     this.geometry = new WindowGeometry();
     this.bubbleOpen = false;
+    this.voiceFarewellPending = false;
     this.bubbleHeight = 300;
     this.chatReadingText = '';
     this.drag = null;
@@ -109,6 +113,8 @@ class DesktopHost {
     this.displayProfile = 'desktop';
     this.stageBackground = 'purple';
     this.legacyDisplayPreference = false;
+    this.gameDockMisses = 0;
+    this.gameDockRebuilt = false;
     try {
       const saved = decodeDisplayPreference(JSON.parse(fs.readFileSync(path.join(data, 'display.json'), 'utf8')));
       this.displayTarget = saved.target;
@@ -152,7 +158,7 @@ class DesktopHost {
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: macPanel });
     this.setCompanionLevel(window, level, this.isSceneDisplay());
     window.on("closed", () => this.windows.delete(window));
-    window.loadFile(path.join(__dirname, `../dist/${page}.html`));
+    void this.loadPage(window, page);
     return window;
   }
   setCompanionLevel(window, level, scene) {
@@ -168,9 +174,13 @@ class DesktopHost {
     const relativeLevel = !scene && level === 1 ? 0 : level;
     window.setAlwaysOnTop(true, scene ? 'screen-saver' : 'floating', relativeLevel);
   }
-  isSceneDisplay() {
-    return this.displayProfile === 'hardware' && Boolean(this.displayTarget)
-      && this.preferredDisplay().id !== screen.getPrimaryDisplay().id;
+  isSceneDisplay(displays, primary) {
+    if (this.displayProfile !== 'hardware' || !this.displayTarget || this.displayTarget === 'primary') return false;
+    const available = displays ?? screen.getAllDisplays();
+    const main = primary ?? screen.getPrimaryDisplay();
+    // macOS can promote the selected hardware screen without disconnecting it.
+    return available.length > 1
+      && Boolean(selectedDisplay(available, main, this.displayTarget, this.displayLabel));
   }
   // 指定副屏的场景包含菜单栏区域，角色按真实屏幕坐标绘制。
   stageBounds(pet) {
@@ -209,6 +219,8 @@ class DesktopHost {
         stage.setBounds(bounds);
         if (!avatarWindowsOpen(pet)) return;
         stage.setSimpleFullScreen(true);
+        if (!avatarWindowsOpen(pet)) return;
+        this.setCompanionLevel(stage, 0, true);
       }
       // Simple fullscreen can change the native frame. Use its actual origin
       // when converting the avatar's screen position to the stage canvas.
@@ -330,7 +342,7 @@ class DesktopHost {
     const selected = selectedDisplay(displays, primary, this.displayTarget, this.displayLabel);
     const active = this.displayTarget ? selected || primary
       : this.current ? screen.getDisplayMatching({ ...this.current.origin, ...this.current.viewport }) : primary;
-    const hardware = this.displayProfile === 'hardware' && selected && selected.id !== primary.id;
+    const hardware = this.isSceneDisplay(displays, primary);
     return {
       displays: displays.map(display => ({ id: String(display.id), label: display.label || String(display.id), primary: display.id === primary.id })),
       pet_display_id: String(active.id),
@@ -598,7 +610,8 @@ class DesktopHost {
     const primary = screen.getPrimaryDisplay();
     const display = id === null ? primary : screen.getAllDisplays().find(item => String(item.id) === id);
     if (!display) throw Error('该显示器已断开，请重新选择');
-    const target = id === null ? null : display.id === primary.id ? 'primary' : id;
+    const keepHardwareTarget = this.isSceneDisplay() && display.id === this.preferredDisplay().id;
+    const target = id === null ? null : display.id === primary.id && !keepHardwareTarget ? 'primary' : id;
     const label = target && target !== 'primary' ? display.label || '' : '';
     return this.applyDisplayPreference(target, label, this.displayProfile, display, true);
   }
@@ -653,6 +666,9 @@ class DesktopHost {
       const previous = screen.getDisplayMatching(frame);
       const display = this.displayTarget ? this.preferredDisplay(displays, primary) : previous;
       this.placePet(pet, display, display.id !== previous.id);
+      // A display reconfiguration can drop the native stage level without changing its mode.
+      if (avatarWindowsOpen(pet) && this.isSceneDisplay(displays, primary))
+        this.setCompanionLevel(pet.stage, 0, true);
     }
     this.taskSide = null;
     this.positionBubble();
@@ -769,7 +785,10 @@ class DesktopHost {
       "stage",
     );
     stage.setIgnoreMouseEvents(true, { forward: true });
-    const window = this.createWindow({ ...origin, ...viewport, focusable: false }, "pet");
+    // The pet should receive the first click while another app is active.
+    const window = this.createWindow(
+      { ...origin, ...viewport, focusable: false, acceptFirstMouse: true }, "pet",
+    );
     // Never intercept clicks until the renderer supplies measured character bounds.
     window.setIgnoreMouseEvents(true, { forward: true });
     const candidate = {
@@ -1169,14 +1188,18 @@ class DesktopHost {
     this.captionTimer = setTimeout(() => this.clearCaption(), delay);
     this.captionTimer.unref?.();
   }
-  presentMessage(message, { stream = false } = {}) {
+  presentMessage(message, { stream = false, captionOnly = false } = {}) {
     if (!message?.text?.trim()) return;
     this.chatReadingText = message.text;
     if (this.bubbleOpen) {
       this.scheduleChatClose(true);
       return;
     }
-    if (!avatarWindowsOpen(this.current) || (!stream && shouldExpand(message, Boolean(this.companionGame())))) {
+    if (!avatarWindowsOpen(this.current)) {
+      if (!captionOnly) this.showBubble();
+      return;
+    }
+    if (!captionOnly && !stream && shouldExpand(message, Boolean(this.companionGame()))) {
       this.showBubble();
       return;
     }
@@ -1191,14 +1214,20 @@ class DesktopHost {
   }
   syncGameTracking() {
     const game = this.companionGame();
-    if (game === this.trackedGame) return;
-    this.trackedGame = game;
+    const status = this.state.lol_companion_status;
+    const tracked = game === 'lol' && status && status !== 'active' && status !== 'voice_waiting'
+      ? undefined : game;
+    if (tracked === this.trackedGame) return;
+    this.trackedGame = tracked;
     clearInterval(this.gameDisplayTimer);
+    this.gameDisplayTimer = undefined;
     this.gameDockOpen = false;
     this.gameDisplay = undefined;
     this.gameShieldOffset = undefined;
+    this.gameDockMisses = 0;
+    this.gameDockRebuilt = false;
     this.updateGameDock();
-    if (game) {
+    if (tracked) {
       this.gameDisplayTimer = setInterval(() => void this.refreshGameDisplay(), 900);
       this.gameDisplayTimer.unref?.();
       void this.refreshGameDisplay();
@@ -1206,12 +1235,14 @@ class DesktopHost {
     this.sendDesktop();
   }
   async refreshGameDisplay() {
-    const game = this.companionGame();
-    if (!game || this.checkingGame || this.closed) return;
+    const game = this.trackedGame;
+    const tracking = this.gameDisplayTimer;
+    if (!game || !tracking || this.checkingGame || this.closed) return;
     this.checkingGame = true;
     try {
-      const observed = await this.service.request('desktop_foreground_game');
-      if (this.closed || game !== this.companionGame()) return;
+      const observed = await this.service.request('desktop_foreground_game',
+        game === 'lol' && this.gameShieldOffset && this.gameDock ? { dock_owner_pid: process.pid } : {});
+      if (this.closed || tracking !== this.gameDisplayTimer) return;
       let display;
       if (observed?.game === game) {
         const bounds = observed.bounds;
@@ -1222,9 +1253,21 @@ class DesktopHost {
       this.gameShieldOffset = display && game === 'lol' && process.platform === 'darwin'
         && Number.isInteger(observed.shield_offset) && observed.shield_offset > 1 ? observed.shield_offset : undefined;
       this.gameDisplay = display;
+      // A panel can remain visible to Electron after macOS drops it from the game Space.
+      if (this.gameShieldOffset && observed?.dock_onscreen === false) {
+        this.gameDockMisses = Math.min(2, this.gameDockMisses + 1);
+        if (this.gameDockMisses === 2 && !this.gameDockRebuilt && this.gameDock && !this.gameDock.isDestroyed()) {
+          this.gameDockRebuilt = true;
+          this.gameDock.destroy();
+          this.gameDock = undefined;
+        }
+      } else {
+        this.gameDockMisses = 0;
+        this.gameDockRebuilt = false;
+      }
       this.updateGameDock();
     } catch (error) {
-      if (!this.closed && this.gameDisplay) {
+      if (!this.closed && tracking === this.gameDisplayTimer && this.gameDisplay) {
         this.gameDisplay = undefined;
         this.gameShieldOffset = undefined;
         this.updateGameDock();
@@ -1237,6 +1280,7 @@ class DesktopHost {
     const display = this.gameDisplay;
     if (display && !this.closed) {
       if (!this.gameDock || this.gameDock.isDestroyed()) {
+        this.appliedGameShieldOffset = undefined;
         this.gameDock = this.createWindow({ width: 28, height: 48, focusable: false,
           acceptFirstMouse: true, title: 'BoxAgent · 陪玩' }, 'game-dock');
         this.gameDock.webContents.on('did-finish-load', () => this.sendDesktop());
@@ -1478,6 +1522,8 @@ class DesktopHost {
     const previous = this.state;
     this.state = { ...previous, ...state };
     const type = event?.type;
+    if (type === 'voice.farewell_requested') this.voiceFarewellPending = true;
+    else if (type === 'engine.ready' || this.state.voice === 'off') this.voiceFarewellPending = false;
     this.syncGameTracking();
     if (!this.tasks && this.hasTaskStatus() && !this.bubbleOpen && !avatarWindowsOpen(this.current)) this.showTasks(false);
     else this.syncTasksVisibility();
@@ -1507,8 +1553,13 @@ class DesktopHost {
       this.updateMenu();
     const message = messageForEvent(type, this.state);
     if (type === 'notification.pending') this.lastPresentedNotification = this.state.notification_id;
-    this.presentMessage(message, { stream: type === 'voice.assistant_text' });
-    if (["task.succeeded", "task.failed", "task.blocked", "voice.error"].includes(type)) this.showBubble();
+    const voiceTranscript = type === 'voice.assistant_text' || type === 'voice.assistant_text_done';
+    this.presentMessage(message, {
+      stream: type === 'voice.assistant_text',
+      captionOnly: this.voiceFarewellPending && voiceTranscript,
+    });
+    if (["task.succeeded", "task.failed", "task.blocked"].includes(type) ||
+        (type === 'voice.error' && !this.voiceFarewellPending)) this.showBubble();
     if (type === "notification.system_requested")
       this.notify(state.notification_id, state.notification_text);
   }

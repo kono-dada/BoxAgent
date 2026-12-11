@@ -27,6 +27,19 @@ class MemoryObservation:
 
 
 @dataclass(frozen=True)
+class TaskMemoryResult:
+    task_id: str
+    session_id: str
+    interaction_id: str
+    summary: str
+    occurred_at: float
+
+    @property
+    def source_event_id(self) -> str:
+        return f"task:{self.task_id}"
+
+
+@dataclass(frozen=True)
 class MemoryIngestionJob:
     job_id: str
     idempotency_key: str

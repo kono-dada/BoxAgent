@@ -26,6 +26,54 @@ class Memory:
 
 
 class TurnPreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_end_intent_uses_host_without_requesting_a_desktop_task(self) -> None:
+        voice = AsyncMock()
+        voice.ready = asyncio.Event()
+        voice.playback_pending = False
+        voice.finish_local_query = Mock()
+        closed = asyncio.Event()
+
+        async def run() -> None:
+            voice.ready.set()
+            await closed.wait()
+
+        voice.run.side_effect = run
+        voice.stop.side_effect = closed.set
+        intent = AsyncMock()
+        intent.estimate.side_effect = [
+            {"p_action": .98, "p_end_voice": .01},
+            {"p_action": .98, "p_end_voice": .97},
+        ]
+        preparer = TurnPreparer(Memory(), intent=intent)
+        desktop_tool = AsyncMock()
+        with tempfile.TemporaryDirectory() as directory:
+            conversation = ConversationService(JsonlSessionStore(Path(directory)))
+            service = InteractionService(
+                StateEvents(lambda _: None), lambda *_a, **_kw: voice, desktop_tool,
+                conversation=conversation, turn_preparer=preparer,
+            )
+            try:
+                await service.toggle()
+                await service._conversation_event(
+                    "user_final", {"transcript": "把微信里的语音通话关了"})
+                voice.respond_to_query.assert_awaited_once()
+                self.assertIsNone(service.voice_end_task)
+
+                await service._conversation_event(
+                    "user_final", {"transcript": "我们先聊到这里，晚点见"})
+                voice.respond_to_query.assert_awaited_once()
+                voice.finish_local_query.assert_called_once_with()
+                end_task = service.voice_end_task
+                assert end_task is not None
+                await asyncio.wait_for(end_task, 1)
+                voice.say_farewell.assert_awaited_once_with()
+                self.assertFalse(service.is_connected)
+                desktop_tool.assert_not_awaited()
+                intent.review_delegation.assert_not_awaited()
+            finally:
+                await service.close()
+                await preparer.close()
+
     async def test_waiting_wechat_answer_repairs_missed_call_without_switching_to_cu(self) -> None:
         """A short reply continues the verified WeChat thread, even after a false chat score."""
         with tempfile.TemporaryDirectory() as directory:
@@ -147,10 +195,43 @@ class TurnPreparationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('"gold":100', value["game"])
             self.assertNotIn("gold", value["screen"])
             self.assertLessEqual(len(value["screen"]), 320)
-            self.assertLessEqual(len(packet), 1600)
+            self.assertLessEqual(len(packet), 2200)
             self.assertEqual(report["game"]["status"], "ready")
         finally:
             await preparer.close()
+
+    async def test_followup_enriches_only_memory_without_truncating_the_packet(self) -> None:
+        fields = {
+            "evidence": [{"id": str(i), "content": "首" * 190} for i in range(5)],
+            "cards": [{"topic": "歌" * 100}],
+        }
+        preview = (
+            "<boxagent_memory_context>\n" + "参考用户的更正。" * 22 + "\n"
+            + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+            + "\n</boxagent_memory_context>"
+        )
+        memory = Mock(context_packet=AsyncMock(return_value=preview))
+        intent = Mock(estimate=AsyncMock(return_value={"p_action": .1}))
+        context = "user: 我喜欢锡林河这首歌\nassistant: 记住了。\nuser: 哪首呀？"
+        preparer = TurnPreparer(
+            memory, intent=intent, screen=lambda: "画" * 400,
+            environment=lambda: "环" * 400, game=lambda: "游" * 400,
+        )
+        try:
+            packet, _ = await preparer.prepare(
+                "哪首呀？", session_id="session", query_id="q", context=context,
+            )
+        finally:
+            await preparer.close()
+        memory.context_packet.assert_awaited_once_with(
+            "我喜欢锡林河这首歌 哪首呀？", session_id="session", top_k=5,
+        )
+        intent.estimate.assert_awaited_once_with("哪首呀？", context=context)
+        assert len(packet) <= 2200
+        value = json.loads(packet.split("\n")[2])["memory"]
+        assert len(value) <= 1250
+        assert value.endswith("</boxagent_memory_context>")
+        assert json.loads(value.split("\n")[2])["evidence"][0]["id"] == "0"
 
     async def test_slow_decision_is_installed_but_late_optional_memory_is_dropped(self):
         class SlowMemory:

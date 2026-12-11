@@ -6,7 +6,7 @@ import contextlib
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Protocol
+from typing import Literal, Protocol
 
 from boxagent.agent.runtime.contracts import EventAgent
 from boxagent.agent.runtime.models import RuntimeRequest
@@ -36,6 +36,9 @@ class EventSource(Protocol):
     async def start(self) -> None: ...
     async def close(self) -> None: ...
     def status(self) -> dict[str, object]: ...
+
+
+type EventSourceState = Literal["disabled", "starting", "listening", "unavailable"]
 
 
 class ExternalEventIntegration:
@@ -73,6 +76,15 @@ class ExternalEventIntegration:
         for source in reversed(list(self.sources.values())):
             await source.close()
         await self.runs.close()
+
+    def source_state(self, name: str) -> EventSourceState:
+        source = self.sources.get(name)
+        if source is None:
+            return "disabled"
+        status = source.status()
+        if name in self.source_errors or status.get("error"):
+            return "unavailable"
+        return "listening" if status.get("running") is True else "starting"
 
     async def status(self) -> dict[str, object]:
         return {"enabled": True, "inbox": await asyncio.to_thread(self.runs.inbox.status),

@@ -19,7 +19,7 @@ class InstallationTests(unittest.TestCase):
         self.assertIn('"UV_PYTHON_INSTALL_DIR": null', calls)
         self.assertIn('"--no-python-downloads"', calls)
         self.assertIn('"model with spaces"', calls)
-        self.assertIn('"--locked"', calls)
+        self.assertIn('"--locked", "boxagent", "--task-model"', calls)
 
     @unittest.skipIf(os.name == "nt", "macOS POSIX shell launcher contract")
     def test_command_missing_python_exits_without_run_or_download(self):
@@ -35,6 +35,14 @@ class InstallationTests(unittest.TestCase):
         self.assertNotIn('"UV_PYTHON_INSTALL_DIR": null', calls)
         self.assertIn('"--offline"', calls)
         self.assertIn('"--no-sync"', calls)
+        self.assertIn('"--locked", "python", "scripts/pet.py", "--check-install"', calls)
+
+    @unittest.skipIf(os.name == "nt", "macOS POSIX shell launcher contract")
+    def test_command_runs_legacy_checks_in_the_project_environment(self) -> None:
+        result, calls = self._launch_fixture("explicit", ["--check-vrm-ui"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"--locked", "python", "scripts/pet.py", "--check-vrm-ui"', calls)
+        self.assertNotIn('"--script"', calls)
 
     @unittest.skipIf(os.name == "nt", "macOS POSIX shell launcher contract")
     def test_command_rejects_incompatible_explicit_python(self):

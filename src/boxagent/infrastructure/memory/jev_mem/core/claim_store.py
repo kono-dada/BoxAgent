@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -107,7 +107,7 @@ def string_list(value: object) -> tuple[str, ...]:
     )
 
 
-def text_field(row: dict[str, object], key: str, default: str = "") -> str:
+def text_field(row: Mapping[str, object], key: str, default: str = "") -> str:
     value = row.get(key, default)
     if not isinstance(value, str):
         raise ValueError(f"Expected a string for {key}")
@@ -466,6 +466,45 @@ class ClaimCardStore:
         self._update(self.claims, cards)
         return card
 
+    def replace_session_topic_cards(
+        self, *, scope: str, session_id: str, cards: Sequence[Mapping[str, object]],
+        recorded_at: str = "",
+    ) -> list[TopicCardRecord]:
+        scope, session_id = compact(scope) or "default", compact(session_id)
+        if not session_id:
+            raise ValueError("A card needs a session")
+        fallback = recorded_at.strip() or datetime.now(UTC).isoformat()
+        incoming: dict[str, TopicCardRecord] = {}
+        for row in cards:
+            topic, person, summary = (
+                compact(text_field(row, field)) for field in ("topic", "person", "summary")
+            )
+            sources = string_list(row.get("source_ids"))
+            if not topic or not person or not summary or not sources:
+                raise ValueError("A card needs a topic, person, summary and source evidence")
+            card_id = stable_id(scope, session_id, person.lower(), topic.lower())
+            prior = self.cards.get(card_id)
+            previous = incoming.get(card_id)
+            entities: dict[str, str] = {}
+            for item in (
+                *(previous.entities if previous else ()), *string_list(row.get("entities")),
+            ):
+                cleaned = compact(item)
+                entities.setdefault(cleaned.casefold(), cleaned)
+            incoming[card_id] = TopicCardRecord(
+                card_id, scope, session_id, text_field(row, "date"), topic, person, summary,
+                tuple(entities.values()),
+                tuple(dict.fromkeys((*(previous.source_ids if previous else ()), *sources))),
+                prior.recorded_at if prior else fallback,
+            )
+        next_cards = {
+            key: card for key, card in self.cards.items()
+            if (card.scope, card.session_id) != (scope, session_id)
+        }
+        next_cards.update(incoming)
+        self._update(self.claims, next_cards)
+        return list(incoming.values())
+
     def readable_records(
         self, scope: str, *, include_historical: bool,
     ) -> tuple[StructuredRecord, ...]:
@@ -566,16 +605,7 @@ class ClaimCardStore:
                 del claims[key]
                 removed["removed_claims"].append(key)
         if removed["removed_claims"]:
-            deleted = set(removed["removed_claims"])
-            for key, claim in claims.items():
-                if claim.supersedes in deleted or claim.superseded_by in deleted:
-                    claims[key] = replace(
-                        claim,
-                        supersedes=None if claim.supersedes in deleted else claim.supersedes,
-                        superseded_by=None
-                        if claim.superseded_by in deleted
-                        else claim.superseded_by,
-                    )
+            self._clear_missing_claim_links(claims)
         for key in sorted(self.source_to_cards.get(source_id, ())):
             card = cards[key]
             if scope is not None and card.scope != scope:
@@ -586,5 +616,27 @@ class ClaimCardStore:
             else:
                 del cards[key]
                 removed["removed_cards"].append(key)
+        self._update(claims, cards)
+        return removed
+
+
+    @staticmethod
+    def _clear_missing_claim_links(claims: dict[str, TemporalClaim]) -> None:
+        for key, claim in claims.items():
+            supersedes = claim.supersedes if claim.supersedes in claims else None
+            superseded_by = claim.superseded_by if claim.superseded_by in claims else None
+            if (supersedes, superseded_by) != (claim.supersedes, claim.superseded_by):
+                claims[key] = replace(claim, supersedes=supersedes, superseded_by=superseded_by)
+
+    def prune_unbacked(self, has_source: Callable[[str, str], bool]) -> ForgetResult:
+        claims = {key: claim for key, claim in self.claims.items()
+                  if any(has_source(claim.scope, source) for source in claim.source_ids)}
+        cards = {key: card for key, card in self.cards.items()
+                 if any(has_source(card.scope, source) for source in card.source_ids)}
+        removed: ForgetResult = {
+            "removed_claims": sorted(self.claims.keys() - claims.keys()),
+            "removed_cards": sorted(self.cards.keys() - cards.keys()),
+        }
+        self._clear_missing_claim_links(claims)
         self._update(claims, cards)
         return removed

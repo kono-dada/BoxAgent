@@ -10,7 +10,10 @@ const { ServiceClient } = require("./desktop/service-client.cjs");
 const { DesktopHost } = require("./desktop/host.cjs");
 const { publicSourceUrl } = require('./desktop/web-links.cjs');
 const { resolvePaths } = require('./startup/paths.cjs');
+const { createPageLoader, resolveDevOrigin } = require('./startup/renderer.cjs');
 const packaged = app.isPackaged && !process.defaultApp;
+const devOrigin = resolveDevOrigin({ packaged });
+const loadPage = createPageLoader(__dirname, devOrigin);
 const paths = resolvePaths({ packaged, panel: __dirname, appData: app.getPath('appData') });
 const root = paths.root;
 app.setName("BoxAgent");
@@ -27,6 +30,8 @@ const methods = new Set([
   "session_timeline",
   "session_events",
   "memory_snapshot",
+  "wechat_check",
+  "wechat_listener_status",
   "memory_activation",
   "memory_evidence",
   "delete_memory_node",
@@ -75,7 +80,7 @@ let client,
   disposed = false,
   reconnect,
   shuttingDown = false;
-let startup, setupWindow, localPermissions, serviceEnvironment = process.env;
+let startup, setupWindow, localPermissions, devWeChat, serviceEnvironment = process.env;
 const windows = new Set();
 const broadcast = (channel, value) => {
   for (const window of windows)
@@ -86,6 +91,7 @@ function registerWindow(window) {
   window.on("closed", () => windows.delete(window));
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event) => event.preventDefault());
+  window.webContents.on("will-redirect", (event) => event.preventDefault());
 }
 function navigatePanel(view) {
   if (typeof view !== "string" || !view || !panel || panel.isDestroyed()) return;
@@ -133,7 +139,7 @@ function showPanel(initialView) {
   panel.on("closed", () => {
     panel = null;
   });
-  panel.loadFile(path.join(__dirname, "dist/index.html"));
+  void loadPage(panel, "index");
   navigatePanel(initialView);
   panel.show();
   return panel;
@@ -163,6 +169,7 @@ function startDesktop() {
   if (startingDesktop) return startingDesktop;
   companionMode = true;
   startingDesktop = (async () => {
+    if (devWeChat) serviceEnvironment = await devWeChat.environment(process.env);
     startService();
     host = new DesktopHost({
       app,
@@ -173,6 +180,7 @@ function startDesktop() {
       showCamera: () => camera.show(),
       broadcast,
       registerWindow,
+      loadPage,
       wakeAllowed: () => {
         if (!setupEnabled && !localPermissions) return true;
         const permissions = setupEnabled ? startup?.permissions.snapshot() : localPermissions?.snapshot();
@@ -191,6 +199,43 @@ function startDesktop() {
     await app.dock?.show();
   })().catch(error => { startingDesktop = undefined; throw error; });
   return startingDesktop;
+}
+
+function wechatRepairSnapshot(snapshot) {
+  const { busy, error, progress, credentials, wechat, applyPending } = snapshot;
+  return {
+    busy, wechat, applyPending: Boolean(applyPending),
+    error: !error || /^(wechat_[a-z_]+|setup_busy|cancelled|credential_store_locked|configuration_unreadable)$/.test(error)
+      ? error : 'wechat_setup_failed',
+    progress: progress?.component === 'wechat'
+      ? { phase: progress.phase, bytes: progress.bytes, total: progress.total } : null,
+    credentials: { wechatEnabled: Boolean(credentials.wechatEnabled),
+      wechatAccountSelected: Boolean(credentials.wechatAccountSelected),
+      wechatConfigured: Boolean(credentials.wechatConfigured) },
+  };
+}
+function broadcastWeChat(snapshot) {
+  if (panel && !panel.isDestroyed()) panel.webContents.send('wechat:repair-state', wechatRepairSnapshot(snapshot));
+}
+async function pauseWeChatEngine() {
+  if (!service) return;
+  const state = await client.request('state');
+  if (['accepted', 'running', 'awaiting_approval', 'cancelling'].includes(state.task)
+      || state.voice !== 'off' || state.speaking || (state.camera_status && state.camera_status !== 'off')) {
+    throw Error('wechat_repair_engine_busy');
+  }
+  await stopService();
+}
+async function applyDevWeChat() {
+  const next = await devWeChat.environment(process.env);
+  if (service) {
+    const names = new Set([...Object.keys(serviceEnvironment), ...Object.keys(next)]);
+    const changed = [...names].some(name =>
+      name.startsWith('BOXAGENT_WECHAT_') && serviceEnvironment[name] !== next[name]);
+    if (!changed) return;
+    await pauseWeChatEngine();
+  }
+  if (!shuttingDown) await startDesktop();
 }
 // Lock identity includes data directory so isolated fixtures cannot steal the live app.
 app.setPath(
@@ -257,7 +302,7 @@ app.whenReady().then(async () => {
     ]),
   );
   client = new EngineClient(path.join(data, "engine.sock"));
-  camera = new CameraWindow({ root, panelRoot: __dirname, client, registerWindow,
+  camera = new CameraWindow({ root, panelRoot: __dirname, client, registerWindow, devOrigin,
     onState: (state) => broadcast('desktop:camera', state) });
   ipcMain.handle('camera:request', (event, method, params) => camera.request(event, method, params));
   client.on("state", (state, event) => {
@@ -304,6 +349,16 @@ app.whenReady().then(async () => {
       return host
         ? host.request(method, params)
         : Promise.reject(Error("请启动完整桌宠以使用此功能"));
+    if (method === 'wechat_check_history' || method === 'wechat_check') {
+      if (event.sender !== panel?.webContents) throw Error('untrusted_setup_request');
+      const controller = startup || devWeChat;
+      if (method === 'wechat_check_history') return controller?.wechat.latestPreflights() ?? {};
+      if (controller) {
+        const stillApplied = () => !controller.snapshot().busy && !controller.snapshot().applyPending;
+        return controller.wechat.trackPreflight(params?.kind, () => client.request(method, params),
+          { stillApplied });
+      }
+    }
     if (!methods.has(method)) throw Error("面板未提供此操作");
     return client.request(method, params);
   });
@@ -362,6 +417,14 @@ app.whenReady().then(async () => {
     await localPermissions.refresh();
     app.on('browser-window-focus', () => { void localPermissions.refresh().catch(console.error); });
   }
+  if (!setupEnabled && process.platform === 'darwin' && companionMode) {
+    const { CredentialStore } = require('./startup/credentials.cjs');
+    const { DevWeChatRepair } = require('./startup/dev-wechat.cjs');
+    devWeChat = new DevWeChatRepair({
+      paths, credentials: new CredentialStore(path.join(data, 'state/wechat-dev-credentials.json'), safeStorage),
+      broadcast: broadcastWeChat, apply: applyDevWeChat, pause: pauseWeChatEngine,
+    });
+  }
   if (setupEnabled) {
     const { StartupCoordinator } = require('./startup/coordinator.cjs');
     const { CredentialStore } = require('./startup/credentials.cjs');
@@ -386,13 +449,36 @@ app.whenReady().then(async () => {
         }
         throw Error('engine_start_failed');
       }, stopEngine: stopService, enterDesktop: startDesktop,
-      broadcast: snapshot => setupWindow?.send(snapshot),
+      broadcast: snapshot => {
+        setupWindow?.send(snapshot);
+        broadcastWeChat(snapshot);
+      },
     });
-    setupWindow = require('./startup/window.cjs').createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: __dirname, registerWindow, coordinator: startup, shell, dialog });
+    setupWindow = require('./startup/window.cjs').createSetupWindow({ app, BrowserWindow, ipcMain, panelRoot: __dirname, registerWindow, loadPage, coordinator: startup, shell, dialog });
     ipcMain.on('setup:open', event => {
-      if (windows.has(BrowserWindow.fromWebContents(event.sender))) { void startup.request('repair'); setupWindow.show(); }
+      if (event.sender !== panel?.webContents) return;
+      if (!startup.busy) void startup.request('repair');
+      setupWindow.show();
     });
   }
+  ipcMain.handle('wechat:repair', async (event, method) => {
+    if (!panel || panel.isDestroyed() || event.sender !== panel.webContents || typeof method !== 'string')
+      throw Error('untrusted_setup_request');
+    const controller = startup || devWeChat;
+    if (!controller || process.platform !== 'darwin')
+      return wechatRepairSnapshot({ error: 'wechat_check_platform_unavailable', credentials: {} });
+    if (method === 'snapshot' || method === 'cancel') return wechatRepairSnapshot(await controller.request(method));
+    const { wechatAction } = require('./startup/wechat-actions.cjs');
+    try {
+      const command = await wechatAction({ method, app, dialog, window: panel, busy: controller.snapshot().busy });
+      if (command && startup && command.method !== 'wechat-apply')
+        return wechatRepairSnapshot(await startup.request(command.method, command.params, { pauseEngine: pauseWeChatEngine }));
+      if (command && devWeChat) return wechatRepairSnapshot(await devWeChat.request(command.method, command.params));
+      return wechatRepairSnapshot(controller.snapshot());
+    } catch (error) {
+      return wechatRepairSnapshot({ ...controller.snapshot(), error: error.message });
+    }
+  });
   ipcMain.on("desktop:action", (event, action, params) => {
     if (!host || !windows.has(BrowserWindow.fromWebContents(event.sender)))
       return;
@@ -469,6 +555,7 @@ app.on("before-quit", (event) => {
   shuttingDown = true;
   disposed = true;
   startup?.close();
+  devWeChat?.close();
   localPermissions?.close();
   clearTimeout(reconnect);
   host?.close();

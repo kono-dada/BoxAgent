@@ -1,0 +1,239 @@
+{
+  "date": "2026-12-07",
+  "timezone": "Asia/Shanghai",
+  "scenario": "S1",
+  "admitted_as_comparison_baseline": false,
+  "reason": "Input during the sample; powermetrics unavailable without sudo authorization.",
+  "raw_capture": ".runtime/checks/performance-baseline/20261207-153611-s1-idle-fast",
+  "samples_after_first_detected_input": 120,
+  "summary": {
+    "started_at_unix": 1796628984.1341708,
+    "engine_before": {
+      "pid": 59578,
+      "state": {
+        "context_enabled": false,
+        "lol_companion_enabled": false,
+        "game_companion_enabled": false,
+        "speaking": false,
+        "voice": "off"
+      }
+    },
+    "engine_after": {
+      "pid": 59578,
+      "state": {
+        "context_enabled": false,
+        "lol_companion_enabled": false,
+        "game_companion_enabled": false,
+        "speaking": false,
+        "voice": "off"
+      }
+    },
+    "interrupted": false,
+    "powermetrics_requested": true,
+    "powermetrics_exit_code": 1,
+    "sample_count": 121,
+    "elapsed_seconds": 120.005,
+    "roles": {
+      "windowserver": {
+        "peak_sum_rss_mib": 91.66,
+        "peak_cpu_pct": 46.1
+      },
+      "boxagent": {
+        "peak_sum_rss_mib": 71.69,
+        "peak_cpu_pct": 3.01
+      },
+      "electron_gpu_helper": {
+        "peak_sum_rss_mib": 42.64,
+        "peak_cpu_pct": 9.02
+      },
+      "boxagent_child": {
+        "peak_sum_rss_mib": 13.12,
+        "peak_cpu_pct": 0
+      },
+      "desktop_service": {
+        "peak_sum_rss_mib": 15.12,
+        "peak_cpu_pct": 3.01
+      },
+      "electron_renderer": {
+        "peak_sum_rss_mib": 259.75,
+        "peak_cpu_pct": 16.0
+      },
+      "engine": {
+        "peak_sum_rss_mib": 43.44,
+        "peak_cpu_pct": 3.0
+      },
+      "intent_worker": {
+        "peak_sum_rss_mib": 4.86,
+        "peak_cpu_pct": 0
+      },
+      "jev_worker": {
+        "peak_sum_rss_mib": 11.8,
+        "peak_cpu_pct": 1.0
+      },
+      "wake_listener": {
+        "peak_sum_rss_mib": 19.53,
+        "peak_cpu_pct": 6.0
+      }
+    },
+    "memory_counter_delta": {
+      "swapins": 523,
+      "swapouts": 0,
+      "pageouts": 33,
+      "swap_used_mib": -8.0
+    },
+    "gpu_device_pct": {
+      "median": 34.0,
+      "max": 52.0
+    },
+    "event_counts": {},
+    "screen_summary_cycles": [],
+    "engine_log_rows": 0,
+    "log_clipped_samples": 0,
+    "median_capture_ms": 105.03,
+    "input_activity_detected": true,
+    "input_samples": 121,
+    "resource_process_samples": 1815,
+    "identified_process_samples": 1936,
+    "live_lol_process_samples": 0,
+    "process_resource_medians": {
+      "windowserver": {
+        "rss_mib": 85.875,
+        "cpu_pct": 40.98
+      },
+      "boxagent": {
+        "rss_mib": 65.969,
+        "footprint_mib": 93.955,
+        "cpu_pct": 1.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 21.0,
+        "package_idle_wakeups_per_sec": 3.0
+      },
+      "boxagent_tree": {
+        "rss_mib": 448.328,
+        "footprint_mib": 3129.612,
+        "cpu_pct": 26.965,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 298.0,
+        "package_idle_wakeups_per_sec": 39.48
+      },
+      "electron_gpu_helper": {
+        "rss_mib": 41.141,
+        "footprint_mib": 652.486,
+        "cpu_pct": 8.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 127.0,
+        "package_idle_wakeups_per_sec": 20.5
+      },
+      "boxagent_child": {
+        "rss_mib": 12.75,
+        "footprint_mib": 17.861,
+        "cpu_pct": 0.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 0.0,
+        "package_idle_wakeups_per_sec": 0.0
+      },
+      "desktop_service": {
+        "rss_mib": 15.125,
+        "footprint_mib": 52.876,
+        "cpu_pct": 2.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 9.0,
+        "package_idle_wakeups_per_sec": 1.995
+      },
+      "electron_renderer": {
+        "rss_mib": 243.297,
+        "footprint_mib": 563.821,
+        "cpu_pct": 11.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 47.0,
+        "package_idle_wakeups_per_sec": 6.486
+      },
+      "engine": {
+        "rss_mib": 34.531,
+        "footprint_mib": 95.532,
+        "cpu_pct": 0.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 7.0,
+        "package_idle_wakeups_per_sec": 1.0
+      },
+      "intent_worker": {
+        "rss_mib": 4.859,
+        "footprint_mib": 31.251,
+        "cpu_pct": 0.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 0.0,
+        "package_idle_wakeups_per_sec": 0.0
+      },
+      "jev_worker": {
+        "rss_mib": 11.75,
+        "footprint_mib": 1611.675,
+        "cpu_pct": 0.0,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 0.0,
+        "package_idle_wakeups_per_sec": 0.0
+      },
+      "wake_listener": {
+        "rss_mib": 19.188,
+        "footprint_mib": 10.048,
+        "cpu_pct": 4.985,
+        "disk_written_bytes_per_sec": 0.0,
+        "interrupt_wakeups_per_sec": 85.341,
+        "package_idle_wakeups_per_sec": 6.0
+      }
+    },
+    "system_power_mw": {
+      "CPU": {
+        "samples": 0,
+        "median": null
+      },
+      "GPU": {
+        "samples": 0,
+        "median": null
+      }
+    },
+    "scene": "S1",
+    "power_source": "Now drawing from 'AC Power'",
+    "power_source_after": "Now drawing from 'AC Power'",
+    "displays_before": [
+      {
+        "width_px": 3840,
+        "height_px": 2160,
+        "width_points": 1920,
+        "height_points": 1080
+      },
+      {
+        "width_px": 2940,
+        "height_px": 1912,
+        "width_points": 1470,
+        "height_points": 956
+      }
+    ],
+    "displays_after": [
+      {
+        "width_px": 3840,
+        "height_px": 2160,
+        "width_points": 1920,
+        "height_points": 1080
+      },
+      {
+        "width_px": 2940,
+        "height_px": 1912,
+        "width_points": 1470,
+        "height_points": 956
+      }
+    ],
+    "standard_duration": true,
+    "runtime_paths_changed": [
+      "src/boxagent/infrastructure/perception/summary_timing.py",
+      "src/boxagent/bootstrap/engine.py",
+      "src/boxagent/infrastructure/perception/qwen_mlx.py",
+      "src/boxagent/infrastructure/perception/window_summary_worker.py"
+    ],
+    "label": "s1-idle-fast",
+    "interval_seconds": 1,
+    "source_head": "3951d29",
+    "mac_model": "Mac16,12",
+    "mac_ram_bytes": "17179869184",
+    "macos": "27.2.1"
+  }
+}

@@ -17,7 +17,8 @@ from time import monotonic
 from types import TracebackType
 from typing import Protocol
 
-from boxagent.core.paths import RESOURCE_ROOT, SOURCE_ROOT
+from boxagent.core.paths import SOURCE_ROOT
+from boxagent.domain.memory.policy import contains_secret
 
 from .core.entity_extraction import extract_entities
 from .core.session_consolidation import (
@@ -199,7 +200,7 @@ class LocalMlxMemoryExtractor:
         )
         self.python = Path(python or default_python).expanduser()
         self.model = Path(model or MODEL_PATH).expanduser()
-        self.worker_script = Path(worker_script or RESOURCE_ROOT / "scripts/memory_write_worker.py")
+        self.worker_script = Path(worker_script) if worker_script is not None else None
         self.startup_timeout = startup_timeout
         self.request_timeout = request_timeout
         self.telemetry = ExtractionTelemetry()
@@ -279,8 +280,10 @@ class LocalMlxMemoryExtractor:
             "HF_HUB_OFFLINE": "1",
             "TRANSFORMERS_OFFLINE": "1",
         }
+        worker = ([str(self.worker_script)] if self.worker_script is not None else
+                  ["-m", "boxagent.infrastructure.memory.memory_write_worker"])
         self._process = subprocess.Popen(
-            [str(self.python), "-u", str(self.worker_script), "--model", str(self.model)],
+            [str(self.python), "-u", *worker, "--model", str(self.model)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -460,12 +463,18 @@ class DeepSeekSessionExtractor:
         *,
         splits_remaining: int = 2,
         extra_instruction: str = "",
+        assistant_replies: Mapping[str, str] | None = None,
     ) -> list[dict[str, object]]:
         # Provenance IDs are needed for local commit validation only.
         turns = [
             {key: value for key, value in asdict(turn).items() if key != "source_event_ids"}
             for turn in window
         ]
+        if assistant_replies:
+            for turn, payload in zip(window, turns, strict=True):
+                reply = assistant_replies.get(turn.source_id, "").strip()
+                if reply and not contains_secret(reply):
+                    payload["assistant_reply"] = reply[:240]
         self.telemetry.calls += 1
         response = self.client.chat.completions.create(
             model=self.model,
@@ -508,12 +517,14 @@ class DeepSeekSessionExtractor:
                         scope,
                         session_id,
                         splits_remaining=splits_remaining - 1,
+                        assistant_replies=assistant_replies,
                     ),
                     *self._extract_window(
                         window[mid:],
                         scope,
                         session_id,
                         splits_remaining=splits_remaining - 1,
+                        assistant_replies=assistant_replies,
                     ),
                 ]
             if not extra_instruction:
@@ -522,6 +533,7 @@ class DeepSeekSessionExtractor:
                     scope,
                     session_id,
                     splits_remaining=splits_remaining,
+                    assistant_replies=assistant_replies,
                     extra_instruction=(
                         " Return exactly one complete valid JSON object without commentary."
                     ),
@@ -537,12 +549,15 @@ class DeepSeekSessionExtractor:
         *,
         scope: str,
         session_id: str,
+        assistant_replies: Mapping[str, str] | None = None,
     ) -> ConsolidationPlan:
         started = monotonic()
         windows: list[dict[str, object]] = []
         try:
             for window in batched(turns, 24):
-                windows.extend(self._extract_window(window, scope, session_id))
+                windows.extend(self._extract_window(
+                    window, scope, session_id, assistant_replies=assistant_replies,
+                ))
             plan = _plan(merge_windows(windows), turns, scope, session_id)
             return _ground_plan(plan, turns, fallback=False)[0]
         finally:

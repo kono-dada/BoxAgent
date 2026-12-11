@@ -10,9 +10,13 @@ from mlx_vlm.models.qwen3_5.speculative_verifier import Qwen3_5ExactSpeculativeV
 
 
 def main() -> None:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    from vision_projection import CandidateProjection, DraftCandidates, matrix_verifier
-    from wuwa_cpu_draft import greedy_tokens
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from boxagent.infrastructure.perception.vision_projection import (
+        CandidateProjection,
+        DraftCandidates,
+        matrix_verifier,
+    )
+    from boxagent.infrastructure.perception.wuwa_cpu_draft import greedy_tokens
 
     project = matrix_verifier()
     assert project is not None, "This parity check requires the M3 Pro Metal kernel"

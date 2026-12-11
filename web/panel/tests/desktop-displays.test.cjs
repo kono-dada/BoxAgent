@@ -90,7 +90,7 @@ async function fixture(t, { preference, position, initialScale = 1, engineOnline
   const popupCalls = [];
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(sourceFile, 'utf8'), { module, __dirname: path.dirname(sourceFile), console,
-    process: { platform: 'darwin' },
+    process: { platform: 'darwin', pid: 123 },
     setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
     require(name) { return name === 'electron' ? { BrowserWindow: FakeWindow, screen, Tray,
       nativeImage: { createFromPath: () => ({ setTemplateImage() {} }) },
@@ -134,7 +134,11 @@ test('only the game dock rises above the active LoL fullscreen layer', async t =
   let observed = { game: 'lol', bounds: { x: 0, y: 0, width: 1440, height: 900 }, shield_offset: 2147482629 };
   host.service.request = (method, params) => method === 'desktop_foreground_game'
     ? Promise.resolve(observed) : request(method, params);
-  host.stateChanged({ lol_companion_enabled: true }, { type: 'lol.companion' });
+  host.stateChanged({ lol_companion_enabled: true, lol_companion_status: 'waiting' },
+    { type: 'lol.companion' });
+  assert.equal(host.gameDisplayTimer, undefined);
+  assert.equal(host.gameDock, undefined);
+  host.stateChanged({ lol_companion_status: 'voice_waiting' }, { type: 'lol.companion' });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(host.gameDock.topLevel, [true, 'screen-saver', 2147482629]);
   assert.deepEqual(host.bubble.topLevel, [true, 'floating', 2]);
@@ -143,6 +147,43 @@ test('only the game dock rises above the active LoL fullscreen layer', async t =
   await host.refreshGameDisplay();
   assert(!host.gameDock.isVisible());
   assert.deepEqual(host.gameDock.topLevel, [true, 'floating', 2]);
+  host.stateChanged({ lol_companion_status: 'waiting' }, { type: 'lol.companion' });
+  assert.equal(host.gameDisplayTimer, undefined);
+});
+
+test('the fullscreen LoL dock is recreated once when it disappears from WindowServer', async t => {
+  const { host } = await fixture(t);
+  const request = host.service.request;
+  const observed = {
+    game: 'lol', bounds: { x: 0, y: 0, width: 1440, height: 900 }, shield_offset: 2147482629,
+  };
+  const probes = [];
+  host.service.request = (method, params) => {
+    if (method !== 'desktop_foreground_game') return request(method, params);
+    probes.push(params);
+    return Promise.resolve(observed);
+  };
+  host.stateChanged({ lol_companion_enabled: true, lol_companion_status: 'active' },
+    { type: 'lol.companion' });
+  await new Promise(resolve => setImmediate(resolve));
+  const stale = host.gameDock;
+  assert(stale.isVisible());
+  observed.dock_onscreen = false;
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, stale);
+  assert.equal(probes.at(-1).dock_owner_pid, 123);
+  await host.refreshGameDisplay();
+  const replacement = host.gameDock;
+  assert(stale.isDestroyed());
+  assert(replacement.isVisible());
+  assert.deepEqual(replacement.topLevel, [true, 'screen-saver', 2147482629]);
+  assert.deepEqual(host.bubble.topLevel, [true, 'floating', 2]);
+  await host.refreshGameDisplay();
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, replacement);
+  observed.dock_onscreen = true;
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, replacement);
 });
 
 test('stationary pointer and audio levels do not repeatedly resend avatar state', async t => {
@@ -171,6 +212,35 @@ test('voice closes independently of the chat reading timer and the background ta
     assert.equal(host.state.task, 'running');
     assert.equal(host.current.ready, true);
   }
+});
+
+test('a voice farewell uses the stage caption without opening hidden chat', async t => {
+  const { host } = await fixture(t);
+  host.setDisplayProfile('hardware');
+  host.setPetDisplay('2');
+  host.hideBubble();
+  host.stateChanged({ voice: 'ready' }, { type: 'voice.farewell_requested' });
+  host.stateChanged({ assistant_text: '下次再见。' }, { type: 'voice.assistant_text' });
+  assert.equal(host.caption?.text, '下次再见。');
+  host.stateChanged({ assistant_text: '好'.repeat(120) }, { type: 'voice.assistant_text_done' });
+  host.stateChanged({ error: '语音服务超时' }, { type: 'voice.error' });
+  assert.equal(host.bubbleOpen, false);
+  assert.equal(host.bubble.isVisible(), false);
+
+  // Even without a loaded avatar, the farewell must not open the chat.
+  const avatar = host.current;
+  host.current = null;
+  try {
+    host.stateChanged({ assistant_text: '再见。' }, { type: 'voice.assistant_text' });
+    assert.equal(host.bubble.isVisible(), false);
+  } finally {
+    host.current = avatar;
+  }
+
+  host.stateChanged({ voice: 'off' }, { type: 'voice.farewell_closed' });
+  assert.equal(host.bubble.isVisible(), false);
+  host.stateChanged({ assistant_text: '好'.repeat(120) }, { type: 'voice.assistant_text_done' });
+  assert.equal(host.bubble.isVisible(), true, 'ordinary long replies still open the chat');
 });
 
 test('chat waits for speech, composition, history and approval on both display profiles', async t => {
@@ -578,6 +648,46 @@ test('startup restores the named secondary when its ID changed', async t => {
   assert(host.displayMenuItems().some(item => item.checked && item.label.includes('12.3FHD')));
 });
 
+test('the selected hardware screen keeps its stage when macOS makes it primary', async t => {
+  const monitor = { ...display(3, 0, 0, 1920, 1080), label: 'DELL P2723QE', internal: false };
+  const builtIn = { ...display(1, -1470, 0, 1470, 956, 2), internal: true };
+  const { host, screen, data } = await fixture(t, {
+    preference: JSON.stringify({ version: 2, target: '3', label: 'Monitor', profile: 'hardware' }),
+    displays: [monitor, builtIn],
+    initialScale: 1.27,
+  });
+  await reportCrop(host);
+  const stage = host.current.stage;
+  assert.equal(host.displayState().active_display_profile, 'hardware');
+  assert.deepEqual(stage.getBounds(), monitor.bounds);
+  assert(host.current.window.getBounds().height > monitor.workArea.height * .8);
+  host.setPetDisplay('3');
+  const saved = JSON.parse(fs.readFileSync(path.join(data, 'display.json'), 'utf8'));
+  assert.equal(saved.target, '3');
+  assert.equal(saved.label, 'DELL P2723QE');
+  screen.displays = [builtIn, monitor];
+  screen.emit('display-metrics-changed');
+  assert.equal(host.displayState().active_display_profile, 'hardware');
+  assert.deepEqual(stage.getBounds(), monitor.bounds);
+  screen.displays = [builtIn];
+  screen.emit('display-removed');
+  assert.equal(host.displayState().active_display_profile, 'desktop');
+});
+
+test('resizing the hardware display restores the stage above the macOS menu bar', async t => {
+  const { host, screen } = await fixture(t, {
+    preference: JSON.stringify({ version: 2, target: '2', profile: 'hardware' }),
+  });
+  const stage = host.current.stage;
+  assert.equal(stage.isSimpleFullScreen(), true);
+  stage.setAlwaysOnTop(true, 'floating', 0);
+  screen.emit('display-metrics-changed', {}, screen.displays[1], ['workArea']);
+  assert.deepEqual(stage.topLevel, [true, 'screen-saver', 0]);
+  assert.deepEqual(host.current.window.topLevel, [true, 'screen-saver', 1]);
+  assert.deepEqual(stage.getBounds(), screen.displays[1].bounds);
+  assert.equal(stage.isSimpleFullScreen(), true);
+});
+
 test('hotplug restores the named display after renumbering, including a pending avatar', async t => {
   const { host, screen } = await fixture(t);
   host.setPetDisplay('2');
@@ -609,6 +719,11 @@ test('a reused display ID cannot override the saved name; ambiguous or missing n
   assert.equal(targetDisplay([primary, wanted, duplicate], primary, '3', '12.3FHD'), wanted);
   assert.equal(targetDisplay([primary, wanted], primary, 'primary', '12.3FHD'), primary);
   assert.equal(targetDisplay([primary, different], primary, '2'), different);
+  const laptop = { ...primary, internal: true };
+  const external = { ...wanted, internal: false };
+  assert.equal(targetDisplay([laptop, external], laptop, '3', 'Monitor'), external);
+  assert.equal(targetDisplay([laptop, external, { ...different, internal: false }], laptop,
+    '3', 'Monitor'), laptop);
 });
 
 test('topology changes during avatar loading also move pending renderer', async t => {
@@ -905,6 +1020,31 @@ test('hardware uses compact chat and a larger avatar on an ultrawide display', a
   assert(host.current.window.getBounds().x >= chat.x, 'the pet can use the former chat area');
   host.showBubble();
   assert(host.current.window.getBounds().x + host.current.window.getBounds().width <= host.bubble.getBounds().x);
+});
+
+test('a tall hardware display sizes the avatar by its stage instead of the desktop scale cap', async t => {
+  const secondary = display(2, 1470, 0, 2560, 1600);
+  const { host } = await fixture(t, { displays: [display(1, 0, 0, 1470, 956, 2), secondary] });
+  await reportCrop(host, host.current, .57, .85);
+  host.setPetDisplay('2');
+  host.hideBubble();
+  await host.request('desktop_set_pet_scale', { scale: 3.64 });
+  const desktop = host.current.window.getBounds();
+  host.setDisplayProfile('hardware');
+  await host.request('desktop_set_pet_scale', { scale: 1 });
+  const standard = host.current.window.getBounds();
+  assert(Math.abs(standard.height - secondary.workArea.height * .8) <= 12);
+  await host.request('desktop_set_pet_scale', { scale: 3.64 });
+  const larger = host.current.window.getBounds();
+  assert(larger.height > standard.height * 1.15);
+  inside(larger, secondary.workArea);
+  host.showBubble();
+  const pet = host.current.window.getBounds(), chat = host.bubble.getBounds();
+  assert(pet.x + pet.width <= chat.x);
+  inside(pet, secondary.workArea);
+  host.hideBubble();
+  host.setDisplayProfile('desktop');
+  assert.equal(host.current.window.getBounds().height, desktop.height);
 });
 
 test('renderer failure and late shutdown callbacks cannot position destroyed avatar windows', async t => {

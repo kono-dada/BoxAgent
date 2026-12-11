@@ -10,7 +10,11 @@ import type {
   PanelBridge,
 } from './types';
 import { deletedMemoryIds, MemorySourcePreview } from './MemorySourcePreview';
+import { MemoryAdmissionInspector, MemoryAdmissionList, MemoryCurationInspector, MemoryCurationList } from './MemoryCurations';
+import { MemoryKnowledgeInspector, MemoryTaskResultDetails } from './MemoryKnowledgeGraph';
 import { MemoryStructuredInspector, MemoryStructuredList } from './MemoryStructured';
+import { mergeAdmissions, mergeCurations, parseAdmissionPayload, parseCurationPayload, upsertAdmission, upsertCuration } from './memory-curations';
+import { buildKnowledgeGraph, knowledgeRelationLabels, taskResultLabel } from './memory-knowledge-graph';
 import { withoutDeletedMemory, type StructuredSelection } from './memory-structured';
 import { ActivationCanvas, type ActivationCanvasHandle } from './memory-activation/ActivationCanvas';
 import { MemoryGraphCanvas, type MemoryGraphCanvasHandle } from './memory-activation/MemoryGraphCanvas';
@@ -32,6 +36,7 @@ const relations: Record<string, { label: string }> = {
 };
 const subtypes: Record<string, string> = {
   get RELATED_TO() { return t('相关'); },
+  get RESULT_OF() { return t('源于请求'); },
   get LEADS_TO() { return t('导致'); },
   get PRECEDES() { return t('先于'); },
   get SUCCEEDS() { return t('后于'); },
@@ -50,7 +55,22 @@ export function mergeGraph(base: MemoryGraph, patch: MemoryGraph): MemoryGraph {
     profile: patch.profile ?? base.profile,
     claims: patch.claims ?? base.claims,
     cards: patch.cards ?? base.cards,
+    curations: patch.curations ?? base.curations,
+    admissions: patch.admissions ?? base.admissions,
   };
+}
+
+export function reconcileGraph(base: MemoryGraph, graph: MemoryGraph): MemoryGraph {
+  const curations = mergeCurations(base.curations, graph.curations);
+  const admissions = mergeAdmissions(base.admissions, graph.admissions);
+  const deleted = new Set(curations?.flatMap((row) => row.forgotten.map(({ id }) => id)));
+  const visible = deleted.size ? withoutDeletedMemory(graph, deleted) : graph;
+  const statistics = graph.statistics && {
+    ...graph.statistics,
+    curation_count: curations?.length ?? graph.statistics.curation_count,
+    admission_count: admissions?.length ?? graph.statistics.admission_count,
+  };
+  return { ...visible, curations, admissions, statistics };
 }
 
 type ExplorerBridge = Bridge & { onEvent?: PanelBridge['onEvent'] };
@@ -66,11 +86,15 @@ export function MemoryExplorer({
   query: string;
   show: OpenDetail;
 }) {
-  locale();
+  const language = locale();
   const [graph, setGraph] = useState(initial),
     [selected, setSelected] = useState<string | null>(null),
-    [mode, setMode] = useState<'graph' | 'list' | 'activation' | 'structured'>('graph');
+    [mode, setMode] = useState<'graph' | 'list' | 'activation' | 'structured' | 'curations'>('graph');
   const [structuredSelected, setStructuredSelected] = useState<StructuredSelection | null>(null);
+  const [curationSelectedId, setCurationSelectedId] = useState<string | null>(null);
+  const [admissionSelectedId, setAdmissionSelectedId] = useState<string | null>(null);
+  const [curationTab, setCurationTab] = useState<'manual' | 'admission'>('manual');
+  const [unreadCuration, setUnreadCuration] = useState(false);
   const [sourceJump, setSourceJump] = useState<string | null>(null);
   const [enabled, setEnabled] = useState(new Set<string>()),
     [types, setTypes] = useState(new Set<string>()),
@@ -81,6 +105,10 @@ export function MemoryExplorer({
     [autoOrbit, setAutoOrbit] = useState(true),
     [inspectorOpen, setInspectorOpen] = useState(true);
   const [edgeLabels, setEdgeLabels] = useState(true);
+  const [graphView, setGraphView] = useState<'knowledge' | 'raw'>('knowledge');
+  const [showEvidenceLeaves, setShowEvidenceLeaves] = useState(false);
+  const [hiddenKnowledgeTypes, setHiddenKnowledgeTypes] = useState(new Set<string>());
+  const [hiddenKnowledgeRelations, setHiddenKnowledgeRelations] = useState(new Set<string>());
 
   const [activation, setActivation] = useState<MemoryActivation | null>(null);
   const [unreadActivation, setUnreadActivation] = useState(false);
@@ -96,17 +124,36 @@ export function MemoryExplorer({
     activationCanvasRef = useRef<ActivationCanvasHandle>(null),
     request = useRef(0),
     alive = useRef(true),
+    graphRef = useRef(graph),
     modeRef = useRef(mode),
+    queryRef = useRef(query),
+    curationRefresh = useRef(0),
     lastActivationIdRef = useRef('');
+  graphRef.current = graph;
   modeRef.current = mode;
+  queryRef.current = query;
 
-  const node = graph.nodes.find((row) => row.id === selected);
-  const neighbors = graph.edges.filter((edge) => edge.source === selected || edge.target === selected);
-  const relationshipTypes = [...new Set(graph.edges.map((edge) => edge.type))].sort();
-  const availableTypes = [...new Set(graph.nodes.map((row) => row.type))].sort();
+  const knowledgeGraph = useMemo(
+    () => buildKnowledgeGraph(graph, { showEvidence: showEvidenceLeaves }), [graph, showEvidenceLeaves],
+  );
+  const useKnowledge = mode === 'graph' && graphView === 'knowledge' && knowledgeGraph.hasKnowledge;
+  const activeGraphSource = useMemo(() => useKnowledge ? {
+    nodes: knowledgeGraph.nodes.map(row => knowledgeGraph.entities.get(row.id)?.isUser
+      ? { ...row, content: t('用户') + row.content.slice('用户'.length) }
+      : knowledgeGraph.taskSources.has(row.id)
+        ? { ...row, label: `${t(taskResultLabel)} · ${row.content}` } : row),
+    edges: knowledgeGraph.edges,
+  } : graph, [graph, knowledgeGraph, language, useKnowledge]);
+  const node = activeGraphSource.nodes.find((row) => row.id === selected);
+  const neighbors = useMemo(
+    () => activeGraphSource.edges.filter((edge) => edge.source === selected || edge.target === selected),
+    [activeGraphSource, selected],
+  );
+  const relationshipTypes = [...new Set(activeGraphSource.edges.map((edge) => edge.type))].sort();
+  const availableTypes = [...new Set(activeGraphSource.nodes.map((row) => row.type))].sort();
 
   useEffect(() => {
-    setGraph(initial);
+    setGraph((current) => reconcileGraph(current, initial));
     setSelected(null);
     setSourceJump(null);
     setEnabled(new Set(initial.edges.map((edge) => edge.type)));
@@ -116,6 +163,7 @@ export function MemoryExplorer({
   }, [initial]);
 
   useEffect(() => {
+    let subscribed = true;
     const applyActivation = (raw: unknown, { markUnread }: { markUnread: boolean }) => {
       const parsed = parseActivationPayload(raw);
       if (!parsed || parsed.activation_id === lastActivationIdRef.current) return;
@@ -130,9 +178,56 @@ export function MemoryExplorer({
       if (markUnread && modeRef.current !== 'activation') setUnreadActivation(true);
     };
 
+    const refreshGraph = () => {
+      const refresh = ++curationRefresh.current;
+      const foreground = request.current;
+      const search = queryRef.current;
+      void bridge.request<MemoryGraph>('memory_snapshot', { node_limit: 100, edge_limit: 500 })
+        .then((snapshot) => {
+          if (!subscribed || !alive.current || refresh !== curationRefresh.current
+              || foreground !== request.current || search !== queryRef.current) return;
+          const existingTypes = new Set(graphRef.current.nodes.map(({ type }) => type));
+          const existingRelations = new Set(graphRef.current.edges.map(({ type }) => type));
+          setGraph((current) => reconcileGraph(current, {
+            ...mergeGraph(current, snapshot), statistics: snapshot.statistics,
+          }));
+          const newTypes = snapshot.nodes.map(({ type }) => type).filter((type) => !existingTypes.has(type));
+          const newRelations = snapshot.edges.map(({ type }) => type).filter((type) => !existingRelations.has(type));
+          if (newTypes.length) setTypes((current) => new Set([...current, ...newTypes]));
+          if (newRelations.length) setEnabled((current) => new Set([...current, ...newRelations]));
+        })
+        .catch(() => {
+          // The live record remains visible if the graph refresh fails.
+        });
+    };
+
     const stopEvents = bridge.onEvent?.((event) => {
-      if (event.type === 'memory.activation' && event.activation) {
+      if (event.type === 'memory.activation') {
         applyActivation(event.activation, { markUnread: true });
+      } else if (event.type === 'memory.admission') {
+        const parsed = parseAdmissionPayload(event.admission);
+        if (!parsed) return;
+        setGraph((current) => {
+          const admissions = upsertAdmission(current.admissions, parsed);
+          const statistics = current.statistics && { ...current.statistics, admission_count: admissions.length };
+          return { ...current, admissions, statistics };
+        });
+        if (modeRef.current !== 'curations') setUnreadCuration(true);
+        if (parsed.status === 'admitted') refreshGraph();
+      } else if (event.type === 'memory.curation') {
+        const parsed = parseCurationPayload(event.curation);
+        if (!parsed) return;
+        const deleted = new Set(parsed.forgotten.map(({ id }) => id));
+        setGraph((current) => {
+          const curations = upsertCuration(current.curations, parsed);
+          const next = { ...current, curations };
+          if (next.statistics) next.statistics = { ...next.statistics, curation_count: curations.length };
+          return deleted.size ? withoutDeletedMemory(next, deleted) : next;
+        });
+        if (modeRef.current !== 'curations') setUnreadCuration(true);
+        if ((parsed.status === 'completed' || parsed.status === 'failed') && (
+          deleted.size || parsed.remembered_id || parsed.profile_changed.length || parsed.profile_removed.length
+        )) refreshGraph();
       }
     });
 
@@ -146,28 +241,32 @@ export function MemoryExplorer({
       });
 
     return () => {
+      subscribed = false;
       stopEvents?.();
     };
   }, [bridge]);
 
   const visible = useMemo(() => {
     const allowed =
-      scope === 'neighbors' && selected
+      scope === 'neighbors' && node && selected
         ? new Set([selected, ...neighbors.flatMap((edge) => [edge.source, edge.target])])
         : null;
     const needle = query.trim().toLowerCase();
-    const nodes = graph.nodes.filter(
+    const nodes = activeGraphSource.nodes.filter(
       (row) => (mode === 'graph' && row.id === sourceJump) || (
-        types.has(row.type) &&
+        (useKnowledge ? !hiddenKnowledgeTypes.has(row.type) : types.has(row.type)) &&
         (!allowed || allowed.has(row.id)) &&
         (!needle || `${row.content} ${row.type} ${row.id}`.toLowerCase().includes(needle))),
     );
     const ids = new Set(nodes.map((row) => row.id));
     return {
       nodes,
-      edges: graph.edges.filter((edge) => enabled.has(edge.type) && ids.has(edge.source) && ids.has(edge.target)),
+      edges: activeGraphSource.edges.filter((edge) =>
+        (useKnowledge ? !hiddenKnowledgeRelations.has(edge.type) : enabled.has(edge.type))
+        && ids.has(edge.source) && ids.has(edge.target)),
     };
-  }, [graph, enabled, types, query, scope, selected, mode, sourceJump]);
+  }, [activeGraphSource, enabled, types, query, scope, selected, mode, sourceJump, node,
+    neighbors, useKnowledge, hiddenKnowledgeTypes, hiddenKnowledgeRelations]);
 
   useEffect(() => {
     if (mode === 'graph' && sourceJump && visible.nodes.some(({ id }) => id === sourceJump)) {
@@ -213,17 +312,19 @@ export function MemoryExplorer({
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(relations)) out[k] = v.label;
     for (const [k, v] of Object.entries(subtypes)) out[k] = v;
+    for (const label of knowledgeRelationLabels) out[label] = t(label);
     return out;
-  }, []);
+  }, [language]);
 
   const typeLabelsMap = useMemo(() => {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(nodeStyles)) out[k] = v.label;
     return out;
-  }, []);
+  }, [language]);
 
   async function loadNeighbors(id: string, onLoaded?: () => void) {
     const mine = ++request.current;
+    const revision = curationRefresh.current;
     setExpanding(true);
     setError('');
     try {
@@ -237,7 +338,8 @@ export function MemoryExplorer({
           setError(t('该来源节点已无法载入。'));
           return;
         }
-        setGraph((current) => mergeGraph(current, patch));
+        setGraph((current) => reconcileGraph(current, mergeGraph(current, revision === curationRefresh.current
+          ? patch : { ...patch, profile: undefined, claims: undefined, cards: undefined })));
         setEnabled((current) => new Set([...current, ...patch.edges.map((edge) => edge.type)]));
         setTypes((current) => new Set([...current, ...patch.nodes.map((row) => row.type)]));
         onLoaded?.();
@@ -268,6 +370,7 @@ export function MemoryExplorer({
       setScope('all');
       setAutoOrbit(false);
       setSourceJump(id);
+      if (mode !== 'graph' || (useKnowledge && !showEvidenceLeaves)) setGraphView('raw');
       setMode('graph');
     };
     if (graph.nodes.some((row) => row.id === id)) focus();
@@ -289,10 +392,7 @@ export function MemoryExplorer({
       try {
         const snapshot = await bridge.request<MemoryGraph>('memory_snapshot', { node_limit: 100, edge_limit: 500 });
         if (alive.current && mine === request.current) {
-          setGraph((current) => ({
-            ...mergeGraph(current, snapshot),
-            statistics: snapshot.statistics,
-          }));
+          setGraph((current) => reconcileGraph(current, snapshot));
         }
       } finally {
         if (alive.current && mine === request.current) setExpanding(false);
@@ -340,16 +440,29 @@ export function MemoryExplorer({
 
   const rescuedCount = activation ? activation.nodes.filter(isRescuedSupportNode).length : 0;
   const isSpatial = mode === 'graph' || mode === 'activation';
+  const isStructured = mode === 'structured' || mode === 'curations';
   const structuredCount = (graph.profile?.fields.length ?? 0) + (graph.claims?.length ?? 0) + (graph.cards?.length ?? 0);
+  const curationsCount = graph.curations?.length ?? 0;
+  const admissionCount = graph.admissions?.length ?? 0;
+  const selectedEntity = useKnowledge && node ? knowledgeGraph.entities.get(node.id) : undefined;
+  const selectedCard = useKnowledge && node ? knowledgeGraph.cards.get(node.id) : undefined;
+  const selectedKnowledge = selectedEntity ? { entity: selectedEntity } : selectedCard ? { card: selectedCard } : null;
+
+  function changeGraphView(view: 'knowledge' | 'raw') {
+    if (view === graphView) return;
+    setGraphView(view);
+    selectGraphNode(null);
+    setScope('all');
+  }
 
   const modeSwitcher = (
     <div className="explorer-heading">
       <div>
-        <strong>{graph.statistics?.node_count ?? graph.nodes.length}</strong>
+        <strong>{useKnowledge ? activeGraphSource.nodes.length : graph.statistics?.node_count ?? graph.nodes.length}</strong>
         <span>{t('个节点')}</span>
-        <strong>{graph.statistics?.edge_count ?? graph.edges.length}</strong>
+        <strong>{useKnowledge ? activeGraphSource.edges.length : graph.statistics?.edge_count ?? graph.edges.length}</strong>
         <span>{t('条关系')}</span>
-        <small>{t('当前载入 {0} 个节点 / {1} 条关系', graph.nodes.length, graph.edges.length)}</small>
+        <small>{t('当前载入 {0} 个节点 / {1} 条关系', activeGraphSource.nodes.length, activeGraphSource.edges.length)}</small>
       </div>
       <div className="segmented">
         <button aria-pressed={mode === 'graph'} onClick={() => setMode('graph')}>
@@ -371,6 +484,17 @@ export function MemoryExplorer({
         <button aria-pressed={mode === 'structured'} onClick={() => setMode('structured')}>
           {t('画像与事实')}
           {structuredCount > 0 && <span className="memory-structured-count">{structuredCount}</span>}
+        </button>
+        <button aria-pressed={mode === 'curations'} onClick={() => {
+          modeRef.current = 'curations';
+          setMode('curations');
+          setUnreadCuration(false);
+          setError('');
+        }}>
+          {t('整理记录')}
+          {curationsCount + admissionCount > 0 &&
+            <span className="memory-structured-count">{curationsCount + admissionCount}</span>}
+          {unreadCuration && mode !== 'curations' && <i className="activation-unread-dot" aria-label={t('有新整理记录')} />}
         </button>
       </div>
     </div>
@@ -569,7 +693,13 @@ export function MemoryExplorer({
     </section>
   );
 
-  const graphInspector = (
+  const knowledgeInspector = node && selectedKnowledge ? (
+    <MemoryKnowledgeInspector {...selectedKnowledge}
+      title={node.content} graph={graph} loading={expanding} error={error} onSource={jumpToSource}
+      onClear={() => { selectGraphNode(null); setScope('all'); }} />
+  ) : null;
+
+  const graphInspector = knowledgeInspector ?? (
     <section className="graph-inspector is-cosmic-glass">
       <header>
         <h2>{node ? t('节点与关系') : t('探索记忆结构')}</h2>
@@ -588,6 +718,9 @@ export function MemoryExplorer({
       {node ? (
         <>
           <span className="badge">{nodeStyles[node.type]?.label || node.type}</span>
+          {knowledgeGraph.taskSources.has(node.id) && <MemoryTaskResultDetails
+            node={node} sourceIds={knowledgeGraph.taskSources.get(node.id) ?? []}
+            onSource={jumpToSource} />}
           <p className="inspector-content">{node.content || t('没有文本内容')}</p>
           <dl className="node-fields">
             <div>
@@ -631,7 +764,7 @@ export function MemoryExplorer({
             <div className="neighbor-list">
               {neighbors.map((edge) => {
                 const id = edge.source === node.id ? edge.target : edge.source,
-                  other = graph.nodes.find((row) => row.id === id);
+                  other = activeGraphSource.nodes.find((row) => row.id === id);
                 return (
                   <button
                     key={edge.id}
@@ -641,8 +774,8 @@ export function MemoryExplorer({
                     }}
                   >
                     <span className="neighbor-relation">
-                      {edge.source === node.id ? '→' : '←'} {relations[edge.type]?.label || edge.type} /{' '}
-                      {subtypes[edge.subtype || ''] || edge.subtype || edge.type}
+                      {edge.source === node.id ? '→' : '←'}{' '}
+                      {relationLabelsMap[edge.subtype || ''] || edge.subtype || relations[edge.type]?.label || edge.type}
                     </span>
                     <span>{other?.content || id}</span>
                   </button>
@@ -698,13 +831,27 @@ export function MemoryExplorer({
   );
 
   return (
-    <div className={`memory-explorer ${isSpatial ? 'is-immersive' : 'is-list-mode'} ${mode === 'structured' ? 'is-structured-mode' : ''}`}>
+    <div className={`memory-explorer ${isSpatial ? 'is-immersive' : 'is-list-mode'} ${isStructured ? 'is-structured-mode' : ''}`}>
       <div className={`explorer-grid ${isSpatial ? 'is-immersive' : ''}`}>
         <section className={`graph-surface ${isSpatial ? 'is-cosmic-stage' : 'is-cosmic-list'} ${mode === 'activation' ? 'activation-surface' : ''}`}>
           <div className={`${isSpatial ? 'memory-hud-top' : 'memory-list-top'} ${isSpatial && inspectorOpen ? 'with-inspector' : ''}`}>
             {modeSwitcher}
             {mode === 'graph' && (
               <div className="graph-toolbar">
+                <div className="segmented" role="group" aria-label={t('图谱视图')}>
+                  <button type="button" aria-pressed={graphView === 'knowledge'}
+                    onClick={() => changeGraphView('knowledge')}>{t('知识图谱')}</button>
+                  <button type="button" aria-pressed={graphView === 'raw'}
+                    onClick={() => changeGraphView('raw')}>{t('原始证据')}</button>
+                </div>
+                {useKnowledge && <button type="button" className="button" aria-pressed={showEvidenceLeaves}
+                  onClick={() => {
+                    if (showEvidenceLeaves && node && !selectedEntity && !selectedCard) {
+                      selectGraphNode(null);
+                      setScope('all');
+                    }
+                    setShowEvidenceLeaves(!showEvidenceLeaves);
+                  }}>{t('显示原文')}</button>}
                 <div className="segmented">
                   <button aria-pressed={layout === 'force'} onClick={() => setLayout('force')}>
                     {t('星云力导')}
@@ -757,7 +904,7 @@ export function MemoryExplorer({
               ref={graphCanvasRef}
               nodes={visible.nodes}
               edges={visible.edges}
-              selectedId={selected}
+              selectedId={node?.id ?? null}
               layout={layout}
               autoOrbit={autoOrbit}
               edgeLabels={edgeLabels}
@@ -811,6 +958,25 @@ export function MemoryExplorer({
                 setStructuredSelected(selection);
               }} />
           )}
+          {mode === 'curations' && <>
+            <div className="memory-curation-tabs">
+              <div className="segmented" role="group" aria-label={t('整理记录')}>
+                <button type="button" aria-pressed={curationTab === 'manual'}
+                  onClick={() => { setCurationTab('manual'); setError(''); }}>{t('主动整理')}</button>
+                <button type="button" aria-pressed={curationTab === 'admission'}
+                  onClick={() => { setCurationTab('admission'); setError(''); }}>{t('自动准入')}</button>
+              </div>
+            </div>
+            {curationTab === 'admission' ? <MemoryAdmissionList graph={graph} query={query}
+              selected={admissionSelectedId} onSelect={(id) => {
+                setError('');
+                setAdmissionSelectedId(id);
+              }} /> : <MemoryCurationList graph={graph} query={query} selected={curationSelectedId}
+              onSelect={(id) => {
+                setError('');
+                setCurationSelectedId(id);
+              }} />}
+          </>}
 
           {mode === 'activation' && (
             activation ? (
@@ -854,7 +1020,9 @@ export function MemoryExplorer({
             {mode === 'graph' && (
               <div className="graph-filters">
                 {availableTypes.map((type) => (
-                  <button key={type} aria-pressed={types.has(type)} onClick={() => toggle(types, type, setTypes)}>
+                  <button key={type} aria-pressed={useKnowledge ? !hiddenKnowledgeTypes.has(type) : types.has(type)}
+                    onClick={() => useKnowledge
+                      ? toggle(hiddenKnowledgeTypes, type, setHiddenKnowledgeTypes) : toggle(types, type, setTypes)}>
                     <i className={`node-dot ${nodeStyles[type]?.dotClass || 'is-fallback'}`} />
                     {nodeStyles[type]?.label || type}
                   </button>
@@ -864,8 +1032,10 @@ export function MemoryExplorer({
                   <button
                     key={type}
                     data-relation={type}
-                    aria-pressed={enabled.has(type)}
-                    onClick={() => toggle(enabled, type, setEnabled)}
+                    aria-pressed={useKnowledge ? !hiddenKnowledgeRelations.has(type) : enabled.has(type)}
+                    onClick={() => useKnowledge
+                      ? toggle(hiddenKnowledgeRelations, type, setHiddenKnowledgeRelations)
+                      : toggle(enabled, type, setEnabled)}
                   >
                     {relations[type]?.label || type}
                   </button>
@@ -892,7 +1062,7 @@ export function MemoryExplorer({
               </div>
             )}
 
-            {mode !== 'structured' && <div className="graph-footer">
+            {!isStructured && <div className="graph-footer">
               {mode === 'activation' ? (
                 <>
                   <span>
@@ -920,7 +1090,13 @@ export function MemoryExplorer({
           </div>
         </section>
 
-        {mode === 'structured' ? (
+        {mode === 'curations' ? (curationTab === 'admission' ? (
+          <MemoryAdmissionInspector record={graph.admissions?.find((row) => row.job_id === admissionSelectedId)}
+            loading={expanding} error={error} onClear={() => setAdmissionSelectedId(null)} onSource={jumpToSource} />
+        ) : (
+          <MemoryCurationInspector record={graph.curations?.find((row) => row.job_id === curationSelectedId)}
+            loading={expanding} error={error} onClear={() => setCurationSelectedId(null)} onSource={jumpToSource} />
+        )) : mode === 'structured' ? (
           <MemoryStructuredInspector graph={graph} selected={structuredSelected} loading={expanding}
             error={error} onClear={() => setStructuredSelected(null)} onSource={jumpToSource} show={show} />
         ) : (inspectorOpen || !isSpatial) && (mode === 'activation' ? activationInspector : graphInspector)}

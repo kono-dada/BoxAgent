@@ -8,11 +8,15 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TextIO, TypedDict
 
+from boxagent.core.errors import append_jsonl
+from boxagent.core.paths import SOURCE_ROOT
 from boxagent.domain.memory.visual import VisualFrame
+from boxagent.infrastructure.perception.summary_timing import parse_summary_timing
 from boxagent.infrastructure.perception.windows import WindowInfo, WindowRect
 
 logger = logging.getLogger(__name__)
@@ -69,20 +73,31 @@ def focused_window(
     return window
 
 
-def _mac_window(pid: int, app: str, bundle_id: str, layers: set[int]) -> WindowInfo | None:
+def _mac_onscreen_windows() -> Sequence[Mapping[str, object]]:
     import Quartz as Q
-    windows = Q.CGWindowListCopyWindowInfo(
+
+    return Q.CGWindowListCopyWindowInfo(
         Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
-        Q.kCGNullWindowID)
-    for window in windows or ():
+        Q.kCGNullWindowID,
+    ) or ()
+
+
+def _mac_window(
+    pid: int, app: str, bundle_id: str, layers: set[int], *,
+    windows: Sequence[Mapping[str, object]] | None = None,
+) -> WindowInfo | None:
+    for window in _mac_onscreen_windows() if windows is None else windows:
+        layer = window.get("kCGWindowLayer")
+        number = window.get("kCGWindowNumber")
+        alpha = window.get("kCGWindowAlpha", 1)
         bounds = window.get("kCGWindowBounds")
         if (window.get("kCGWindowOwnerPID") == pid
-                and window.get("kCGWindowLayer") in layers
-                and window.get("kCGWindowAlpha", 1) > 0
-                and bounds is not None
+                and isinstance(layer, int) and layer in layers
+                and isinstance(number, int)
+                and isinstance(alpha, (int, float)) and alpha > 0
+                and isinstance(bounds, dict)
                 and bounds.get("Width", 0) > 80 and bounds.get("Height", 0) > 80):
-            return {"id": int(window["kCGWindowNumber"]), "app": app, "bundle_id": bundle_id,
-                    "layer": int(window["kCGWindowLayer"]),
+            return {"id": number, "app": app, "bundle_id": bundle_id, "layer": layer,
                     "bounds": {"x": round(bounds["X"]), "y": round(bounds["Y"]),
                                "width": round(bounds["Width"]), "height": round(bounds["Height"])}}
     return None
@@ -92,41 +107,96 @@ class ForegroundGame(TypedDict):
     game: Literal["lol", "wuwa"]
     bounds: WindowRect | None
     shield_offset: NotRequired[int]
+    dock_onscreen: NotRequired[bool]
 
 
-def foreground_game() -> ForegroundGame | None:
+_LOL_BUNDLE_ID = "com.riotgames.LeagueofLegends.GameClient"
+
+
+def _mac_lol_window(windows: Sequence[Mapping[str, object]] | None = None) -> WindowInfo | None:
+    import AppKit as AK
+    import Quartz as Q
+
+    workspace = AK.NSWorkspace.sharedWorkspace()
+    front = workspace.frontmostApplication()
+    shield = Q.CGShieldingWindowLevel()
+    if front and str(front.bundleIdentifier() or "").casefold() == _LOL_BUNDLE_ID.casefold():
+        window = _mac_window(
+            front.processIdentifier(), str(front.localizedName()),
+            str(front.bundleIdentifier()), {0, shield},
+            windows=windows,
+        )
+        if window is not None:
+            return window
+
+    # Exclusive fullscreen can hold the physical display while AppKit still
+    # reports the launcher or an app on a different monitor as frontmost.
+    status, displays, _count = Q.CGGetActiveDisplayList(16, None, None)
+    if status != Q.kCGErrorSuccess:
+        return None
+    captured_bounds: set[tuple[int, int, int, int]] = set()
+    for display in displays:
+        if Q.CGDisplayIsCaptured(display):
+            rect = Q.CGDisplayBounds(display)
+            captured_bounds.add((
+                round(rect.origin.x), round(rect.origin.y),
+                round(rect.size.width), round(rect.size.height),
+            ))
+    if not captured_bounds:
+        return None
+    for app in AK.NSRunningApplication.runningApplicationsWithBundleIdentifier_(_LOL_BUNDLE_ID):
+        window = _mac_window(
+            app.processIdentifier(), str(app.localizedName()), _LOL_BUNDLE_ID, {shield},
+            windows=windows,
+        )
+        if (
+            window is not None
+            and (bounds := window.get("bounds")) is not None
+            and (bounds["x"], bounds["y"], bounds["width"], bounds["height"]) in captured_bounds
+        ):
+            return window
+    return None
+
+
+def lol_capture_window() -> WindowInfo | None:
+    """Select the live game for LoL-only screen summaries."""
+    if sys.platform == "darwin":
+        return _mac_lol_window()
+    window = focused_window(allow_fullscreen=False)
+    if window is not None and window["app"].strip().casefold() in {
+        "league of legends", "leagueoflegends"
+    }:
+        return window
+    return None
+
+
+def foreground_game(dock_owner_pid: int | None = None) -> ForegroundGame | None:
     if sys.platform not in {"darwin", "win32"}:
         return None
     if sys.platform == "darwin":
-        import AppKit as AK
         import Quartz as Q
-        front = AK.NSWorkspace.sharedWorkspace().frontmostApplication()
-        if (
-            front
-            and str(front.bundleIdentifier() or "").casefold()
-            == "com.riotgames.leagueoflegends.gameclient"
-        ):
-            shield = Q.CGShieldingWindowLevel()
-            window = _mac_window(
-                front.processIdentifier(),
-                str(front.localizedName()),
-                str(front.bundleIdentifier()),
-                {0, shield},
-            )
-            if window is None:
-                return None
+
+        windows = _mac_onscreen_windows() if dock_owner_pid is not None else None
+        window = _mac_lol_window(windows)
+        if window is not None:
             result: ForegroundGame = {"game": "lol", "bounds": window.get("bounds")}
+            shield = Q.CGShieldingWindowLevel()
             if window.get("layer") == shield:
                 result["shield_offset"] = (
                     shield + 1 - Q.CGWindowLevelForKey(Q.kCGScreenSaverWindowLevelKey)
                 )
+                if windows is not None:
+                    result["dock_onscreen"] = any(
+                        item.get("kCGWindowOwnerPID") == dock_owner_pid
+                        and item.get("kCGWindowLayer") == shield + 1
+                        for item in windows
+                    )
             return result
     window = focused_window(allow_fullscreen=False)
     if window is None:
         return None
     app = window["app"].strip().casefold()
-    if (window.get("bundle_id", "").casefold() == "com.riotgames.leagueoflegends.gameclient"
-            or app == "league of legends"):
+    if sys.platform == "win32" and app in {"league of legends", "leagueoflegends"}:
         return {"game": "lol", "bounds": window.get("bounds")}
     if window.get("bundle_id") == "com.kurogame.mingchao" or app in {"wuthering waves", "鸣潮"}:
         return {"game": "wuwa", "bounds": window.get("bounds")}
@@ -145,6 +215,8 @@ class WindowSummary:
         log_path: str | Path | None = None,
         window_allowed: Callable[[WindowInfo], bool] | None = None,
         vision_bundle: Path | None = None,
+        window_for_capture: Callable[[], WindowInfo | None] | None = None,
+        timing_log_path: Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or Path.cwd())
         self.emit, self.interval = emit, interval
@@ -166,9 +238,7 @@ class WindowSummary:
                 else ".runtime/vision-venv/bin/python"
             )
         )
-        self.worker_script = Path(
-            worker_script or self.workspace / "scripts/window_summary_worker.py"
-        )
+        self.worker_script = Path(worker_script) if worker_script is not None else None
         self.log_path = Path(log_path or self.workspace / ".runtime/pet/context-worker.log")
         self.max_size = max_size
         self.process: asyncio.subprocess.Process | None = None
@@ -176,9 +246,12 @@ class WindowSummary:
         self.capture_failures = 0
         self.latest_frame: VisualFrame | None = None
         self.inference_lock = asyncio.Lock()
+        self.observation_requested = asyncio.Event()
         self.model_errors: TextIO | None = None
         self.window_allowed = window_allowed
+        self.window_for_capture = window_for_capture
         self.vision_bundle = vision_bundle
+        self.timing_log_path = timing_log_path
 
     async def stop(self) -> None:
         self.latest_frame = None
@@ -188,12 +261,17 @@ class WindowSummary:
             self.task = None
         await self._stop_model()
 
+    def _capture_window(self) -> WindowInfo | None:
+        if self.window_for_capture is None:
+            return focused_window()
+        return self.window_for_capture()
+
     def current_frame(self, *, requested_at: float) -> VisualFrame | None:
         frame = self.latest_frame
         if frame is None or not 0 <= time.time() - frame.captured_at <= 45 \
                 or not 0 <= requested_at - frame.captured_at <= 45:
             return None
-        window = focused_window()
+        window = self._capture_window()
         if window is None or (self.window_allowed is not None and not self.window_allowed(window)):
             return None
         return frame if window["app"] == frame.app and window["id"] == frame.window_id else None
@@ -218,16 +296,16 @@ class WindowSummary:
             raise RuntimeError("缺少本地视觉环境或模型")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.model_errors = self.log_path.open("a")
-        command = [
-            "uv", "run", "--no-project", "--python", str(self.python),
-            str(self.worker_script), str(self.model),
-        ]
+        worker = ([str(self.worker_script)] if self.worker_script is not None else
+                  ["-m", "boxagent.infrastructure.perception.window_summary_worker"])
+        command = [str(self.python), "-u", *worker, str(self.model)]
         if self.vision_bundle is not None:
             command.extend(("--review-coreml-bundle", str(self.vision_bundle)))
         self.process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=self.model_errors,
-            env={**os.environ, "HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"})
+            env={**os.environ, "PYTHONPATH": str(SOURCE_ROOT), "HF_HUB_OFFLINE": "1",
+                 "TOKENIZERS_PARALLELISM": "false"})
         await self.reply(120)
 
     async def _infer(self, path: Path, question: str = "", *, analysis_prompt: str = "",
@@ -246,6 +324,8 @@ class WindowSummary:
                     request["structured_review"] = True
                 if window is not None:
                     request.update(app=window["app"], title=window.get("title", ""))
+                    if self.timing_log_path is not None:
+                        request["measure_timing"] = True
                 if self.process is None or self.process.stdin is None:
                     raise RuntimeError("本地模型进程未打开输入通道")
                 writer = self.process.stdin
@@ -315,15 +395,21 @@ class WindowSummary:
             raise RuntimeError(result["error"])
         return result
 
+    def request_observation(self) -> None:
+        self.observation_requested.set()
+
     async def run(self) -> None:
         self.task = asyncio.current_task()
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.emit("context.loading", context_status="正在加载本地模型…", context_text="")
             while True:
+                self.observation_requested.clear()
                 started = time.monotonic()
                 await self.observe()
-                await asyncio.sleep(max(.1, self.interval - (time.monotonic() - started)))
+                remaining = max(.1, self.interval - (time.monotonic() - started))
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self.observation_requested.wait(), remaining)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -337,8 +423,7 @@ class WindowSummary:
             await self._stop_model()
 
     async def observe(self) -> None:
-        from PIL import Image
-        window = focused_window()
+        window = self._capture_window()
         if not window:
             self.latest_frame = None
             self.emit("context.waiting", context_text="", context_status="等待可读取的前台窗口")
@@ -348,43 +433,24 @@ class WindowSummary:
             self.emit("context.waiting", context_text="", context_app="", context_window_id=0,
                       context_at=0, context_status="LOL 陪玩仅观察游戏窗口；请将游戏切到前台")
             return
-        if window["app"].lower() == "electron" and window.get("title", "").startswith("BoxAgent ·"):
+        title = window.get("title", "")
+        if window["app"].lower() == "electron" and title.startswith("BoxAgent ·"):
             self.latest_frame = None
             # Do not feed the assistant's own previous claims back as screen facts.
             self.emit("context.updated", context_status="", context_text=(
-                f"当前前台是桌宠自身窗口「{window['title']}」。"
+                f"当前前台是桌宠自身窗口「{title}」。"
                 "其中聊天消息是历史文字，不能据此判断其他网页或应用已打开。"
                 "若要观察其他应用，需要先切换到目标窗口。"),
                 context_app=window["app"], context_window_id=window["id"], context_at=time.time())
             return
         self.emit("context.reading", context_status="正在观察前台窗口…")
         captured_at = time.time()
-        # 临时图片随本轮结束删除，模型和图片均不上传云端。
-        with tempfile.TemporaryDirectory(prefix="boxagent-context-") as directory:
-            path = Path(directory) / "window.png"
-            try:
-                await self.capture(window["id"], path)
-            except (RuntimeError, TimeoutError, OSError) as exc:
-                # 窗口在列举与截图之间关闭、缩放或被系统暂时拒绝时会失败；
-                # 跳过这一轮，连续失败才视为权限或环境问题。
-                self.capture_failures += 1
-                logger.warning("window capture failed (%d/%d) app=%s: %s",
-                               self.capture_failures, MAX_CAPTURE_FAILURES,
-                               window["app"], str(exc).strip() or type(exc).__name__)
-                if self.capture_failures >= MAX_CAPTURE_FAILURES:
-                    raise
-                self.emit("context.waiting", context_text="",
-                          context_status="前台窗口暂时无法截图，稍后重试")
-                return
-            self.capture_failures = 0
-            with Image.open(path) as source:
-                image = source.convert("RGB")
-                image.thumbnail((self.max_size, self.max_size))
-                image.save(path)
-            image_bytes = path.read_bytes()
-            result = await self._infer(path, window=window)
+        observed = await self._observe_image(window)
+        if observed is None:
+            return
+        image_bytes, result = observed
         # 推理期间切换窗口时丢弃过时结果，避免把旧内容当作当前上下文。
-        if focused_window() != window or (
+        if self._capture_window() != window or (
                 self.window_allowed is not None and not self.window_allowed(window)):
             self.latest_frame = None
             self.emit("context.stale", context_text="", context_status="窗口已切换，等待下一次观察")
@@ -401,3 +467,55 @@ class WindowSummary:
         self.emit("context.updated", context_status="", context_text=text,
                   context_app=window["app"], context_window_id=window["id"],
                   context_at=captured_at)
+
+    async def _observe_image(
+        self, window: WindowInfo,
+    ) -> tuple[bytes, dict[str, object]] | None:
+        from PIL import Image
+
+        # 临时图片随本轮结束删除，模型和图片均不上传云端。
+        with tempfile.TemporaryDirectory(prefix="boxagent-context-") as directory:
+            path = Path(directory) / "window.png"
+            started_at = time.time()
+            capture_ended_at = started_at
+            preprocess_ended_at: float | None = None
+            generation: object = None
+            try:
+                try:
+                    try:
+                        await self.capture(window["id"], path)
+                    finally:
+                        capture_ended_at = time.time()
+                except (RuntimeError, TimeoutError, OSError) as exc:
+                    # 窗口关闭、缩放或暂时拒绝截图时跳过这一轮，连续失败才报错。
+                    self.capture_failures += 1
+                    logger.warning("window capture failed (%d/%d) app=%s: %s",
+                                   self.capture_failures, MAX_CAPTURE_FAILURES,
+                                   window["app"], str(exc).strip() or type(exc).__name__)
+                    if self.capture_failures >= MAX_CAPTURE_FAILURES:
+                        raise
+                    self.emit("context.waiting", context_text="",
+                              context_status="前台窗口暂时无法截图，稍后重试")
+                    return None
+                self.capture_failures = 0
+                with Image.open(path) as source:
+                    image = source.convert("RGB")
+                    image.thumbnail((self.max_size, self.max_size))
+                    image.save(path)
+                image_bytes = path.read_bytes()
+                preprocess_ended_at = time.time()
+                result = await self._infer(path, window=window)
+                generation = result.pop("generation_timing", None)
+                return image_bytes, result
+            finally:
+                if self.timing_log_path is not None:
+                    timing = parse_summary_timing({
+                        "started_at": started_at, "capture_ended_at": capture_ended_at,
+                        "preprocess_ended_at": preprocess_ended_at, "ended_at": time.time(),
+                        "generation": generation,
+                    })
+                    if timing is not None:
+                        try:
+                            append_jsonl(self.timing_log_path, timing)
+                        except OSError:
+                            logger.warning("could not write screen summary timing")

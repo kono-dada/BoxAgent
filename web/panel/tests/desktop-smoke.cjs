@@ -8,6 +8,7 @@ const net = require("node:net");
 const { execFileSync, spawn } = require("node:child_process");
 // The isolated window fixture uses a fake Engine, without permission prompts or capture.
 const { mock } = require("node:test");
+const visualBaseline = process.env.BOXAGENT_VRM_BASELINE_OUT;
 mock.method(require("../desktop/wake-word.cjs").WakeWord.prototype, "sync", () => {});
 mock.method(require("../desktop/local-permissions.cjs").LocalPermissions.prototype, "missing", () => false);
 const testPetInput = process.argv.includes('--pet-input');
@@ -42,6 +43,10 @@ const second = process.argv.includes("--second-open");
 const preview = process.argv.includes("--preview");
 fs.mkdirSync(path.join(fixture, "data"), { recursive: true });
 const data = fs.realpathSync(path.join(fixture, "data"));
+if (visualBaseline) {
+  fs.writeFileSync(path.join(data, 'display.json'),
+    JSON.stringify({ version: 2, target: 'primary', profile: 'desktop' }));
+}
 process.env.BOXAGENT_DATA_DIR = data;
 process.env.BOXAGENT_ELECTRON_USER_DATA = path.join(fixture, "profile");
 const python = path.join(fixture, "python");
@@ -266,6 +271,14 @@ server.listen(path.join(data, "engine.sock"), () => {
       for (const pixel of [0, renderSize.width - 1, (renderSize.height - 1) * renderSize.width])
         assert.equal(renderPixels[pixel * 4 + 3], 0, 'The display render layer must leave desktop corners transparent');
       assert.equal(stage.isFocusable(), false, 'The display render layer cannot take keyboard focus');
+      if (visualBaseline) {
+        await require('./vrm-visual-baseline.cjs').captureVisualBaseline(
+          stage, visualBaseline, process.env.BOXAGENT_VRM_BASELINE_REFERENCE,
+        );
+        clearTimeout(timeout);
+        app.quit();
+        return;
+      }
       if (process.argv.includes('--pet-overlays')) {
         await js(bubble, "boxagent.desktopAction('hide-bubble')");
         await js(stage, `addEventListener('message', event => {
@@ -426,19 +439,28 @@ server.listen(path.join(data, "engine.sock"), () => {
         await wait(() => BrowserWindow.getAllWindows().some(window => window.webContents.getURL().endsWith('/index.html')), 'console');
         const panel = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html'));
         await wait(() => js(panel, "Boolean(document.getElementById('settings-button'))"), 'console loaded');
-        const area = screen.getPrimaryDisplay().workArea;
+        const area = screen.getDisplayNearestPoint(body).workArea;
         panel.setBounds({ ...area, height: area.height - 24 });
         app.focus({ steal: true });
         panel.show();
-        await wait(() => panel.isFocused() && panel.isAlwaysOnTop(), 'foreground console level set');
-        const levels = JSON.parse(execFileSync(levelsProbe, [String(process.pid)], { encoding: 'utf8' }));
-        const levelOf = window => {
+        panel.focus();
+        let levels = [];
+        const nativeWindow = window => {
           const {x, y, width, height} = window.getBounds();
           return levels.find(([bounds]) => bounds.X === x && bounds.Y === y &&
-            bounds.Width === width && bounds.Height === height)?.[1];
+            bounds.Width === width && bounds.Height === height);
         };
-        const [[consoleBounds, consoleLevel]] = levels;
-        const petLevel = levelOf(pet), stageLevel = levelOf(stage);
+        await wait(() => {
+          if (!panel.isFocused() || !panel.isAlwaysOnTop()) return false;
+          levels = JSON.parse(execFileSync(levelsProbe, [String(process.pid)], { encoding: 'utf8' }));
+          const consoleLevel = nativeWindow(panel)?.[1];
+          const petLevel = nativeWindow(pet)?.[1], stageLevel = nativeWindow(stage)?.[1];
+          return consoleLevel > petLevel && consoleLevel > stageLevel;
+        }, 'foreground console is above the avatar on WindowServer');
+        const consoleWindow = nativeWindow(panel);
+        assert(consoleWindow, 'native window was located for the console');
+        const [consoleBounds, consoleLevel] = consoleWindow;
+        const petLevel = nativeWindow(pet)?.[1], stageLevel = nativeWindow(stage)?.[1];
         assert(body.x >= consoleBounds.X && body.x < consoleBounds.X + consoleBounds.Width &&
           body.y >= consoleBounds.Y && body.y < consoleBounds.Y + consoleBounds.Height, 'console actually covers the avatar test point');
         assert(consoleLevel > petLevel && consoleLevel > stageLevel, JSON.stringify({ consoleLevel, petLevel, stageLevel, levels }));

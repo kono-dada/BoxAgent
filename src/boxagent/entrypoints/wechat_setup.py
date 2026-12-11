@@ -35,6 +35,8 @@ def main() -> None:
         elif action == 'client':
             setup.check_client(app)
             result = {"client": {"state": "ready", "code": ""}}
+        elif action == 'current-account':
+            result = setup.current_account(app)
         elif action == "capture":
             root = string(request, "root")
             result = setup.capture(

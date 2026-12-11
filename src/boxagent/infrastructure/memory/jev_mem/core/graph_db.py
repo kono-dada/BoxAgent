@@ -51,6 +51,7 @@ class LinkSubType(Enum):
     BECAUSE_OF = "BECAUSE_OF"
     ENABLES = "ENABLES"
     PREVENTS = "PREVENTS"
+    RESULT_OF = "RESULT_OF"
     RESPONSE_TO = "RESPONSE_TO"  # For dialogue flow
 
     # Entity subtypes (as per design specification)

@@ -222,7 +222,7 @@ app.whenReady().then(async () => {
   await evaluate(`[...document.querySelectorAll('.setup-wechat-steps button')].find(button => button.textContent === '启动并扫码登录').click()`);
   await waitFor(`document.querySelectorAll('.setup-wechat-stage')[2].open`);
   await evaluate(`[...document.querySelectorAll('.setup-wechat-steps button')].find(button => button.textContent === '后台发送预检').click()`);
-  await waitFor(`document.querySelectorAll('.setup-status .is-ready').length === 3`);
+  await waitFor(`document.querySelectorAll('.wechat-setup-status .is-ready').length === 3`);
   assert.equal(coordinator.summary.wechatEnabled, false, 'Verification alone cannot enable message processing');
   await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent === '启用微信').click()`);
   await waitFor(`Boolean([...document.querySelectorAll('button')].find(button => button.textContent === '停用微信'))`);

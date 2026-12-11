@@ -9,9 +9,10 @@ if [[ ! -e "$wechat_source" ]]; then wechat_source='/Applications/WeChat.app'; f
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo 'Build on Apple Silicon macOS.' >&2; exit 1
 fi
+uv run --no-project --python 3.12.9 python scripts/sync_version.py --check
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
-pnpm --dir web/vrm build
+pnpm --filter boxagent-vrm build
 if [[ "${1:-}" != '--reuse-resources' ]]; then
   uv run --python 3.12.9 --script scripts/prepare-packaged-runtime.py \
     --aoq-dir "${BOXAGENT_AOQ_SDK_DIR:?Set BOXAGENT_AOQ_SDK_DIR to the official frameworks directory}" \
@@ -27,8 +28,8 @@ else
   uv run --python 3.12.9 --script scripts/prepare-packaged-runtime.py --refresh-source "$repo_root/.runtime/package-resources" \
     --wechat-source "$wechat_source"
 fi
-pnpm --dir web/panel build
-CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir web/panel exec electron-builder --config electron-builder.cjs --config.directories.output=../../.runtime/package-build --mac --arm64 --dir
+pnpm --filter boxagent-panel build
+CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --filter boxagent-panel exec electron-builder --config electron-builder.cjs --config.directories.output="$repo_root/.runtime/package-build" --mac --arm64 --dir
 app_bundle="$repo_root/.runtime/package-build/mac-arm64/BoxAgent.app"
 entitlements="$repo_root/web/panel/packaging/entitlements.mac.plist"
 while IFS= read -r -d '' candidate; do

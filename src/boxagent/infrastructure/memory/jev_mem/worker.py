@@ -19,7 +19,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from boxagent.domain.memory.contracts import MemoryUnavailable
-from boxagent.domain.memory.policy import contains_secret, redact_memory_source
+from boxagent.domain.memory.evidence import memory_source_aliases
+from boxagent.domain.memory.policy import (
+    MEMORY_TEXT_LIMIT, contains_secret, redact_memory_source, require_text,
+)
 from boxagent.infrastructure.memory.dialogue_support import (
     dialogue_turn,
     expand_dialogue,
@@ -36,7 +39,7 @@ from .core.claim_store import (
     timestamp,
 )
 from .core.entity_extraction import speaker_names_for_node
-from .core.graph_db import EventNode
+from .core.graph_db import EventNode, NodeType
 from .core.memory_transaction import (
     memory_transaction,
     publish_memory_checkpoint,
@@ -98,9 +101,14 @@ def inspect_node_payload(node):
             "legacy_source_mode",
             "modality", "evidence_id", "episode_id", "episode_role", "evidence_kind",
             "captured_at", "game", "subject", "aspect", "variant", "game_version", "chain_key",
-            "dia_id", "speaker",
+            "dia_id", "speaker", "role", "task_id", "status",
         ) if key in attributes
     }
+    entities = attributes.get("entities")
+    if isinstance(entities, list):
+        safe_attributes["entities"] = [
+            _inspect_text(entity) for entity in entities[:100] if isinstance(entity, str)
+        ]
     content = getattr(node, "content_narrative", "") or getattr(node, "summary", "")
     title = getattr(node, "title", "")
     if title and content and title not in content:
@@ -201,8 +209,8 @@ def _published_events(
         if scope is not None and node_scope(node.attributes) != scope:
             continue
         nodes[node.node_id] = node
-        if dia_id := _dia_id(node):
-            aliases[dia_id] = None if dia_id in aliases else node.node_id
+        for alias in memory_source_aliases(node.attributes):
+            aliases[alias] = None if alias in aliases else node.node_id
     return nodes, aliases
 
 
@@ -218,6 +226,27 @@ def _inspect_time(value: str) -> datetime:
     return parsed or datetime.min.replace(tzinfo=timezone.utc)
 
 
+class _StructuredSources:
+    def __init__(self, graph: Mapping[str, GraphNode]) -> None:
+        self.scopes: dict[str, str] = {}
+        self.aliases: dict[tuple[str, str], set[str]] = {}
+        for node in graph.values():
+            if not _published(node):
+                continue
+            scope = node_scope(node.attributes)
+            self.scopes[node.node_id] = scope
+            for alias in memory_source_aliases(node.attributes):
+                self.aliases.setdefault((scope, alias), set()).add(node.node_id)
+
+    def node_ids(self, scope: str, source: str) -> set[str]:
+        if self.scopes.get(source) == scope:
+            return {source}
+        return self.aliases.get((scope, source), set())
+
+    def has_source(self, scope: str, source: str) -> bool:
+        return bool(self.node_ids(scope, source))
+
+
 def _inspect_structured_records(
     store: ClaimCardStore | None, graph: Mapping[str, GraphNode],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, int]]:
@@ -225,16 +254,16 @@ def _inspect_structured_records(
     if store is None or not store.has_entries():
         return [], [], counts
 
-    nodes, aliases = _published_events(graph)
+    live = _StructuredSources(graph)
 
     def resolve(record: StructuredRecord) -> list[str]:
         ids = []
         for source in record.source_ids:
-            node_id = source if source in graph else aliases.get(source)
-            node = nodes.get(node_id) if node_id is not None else None
-            if node is not None and node_scope(node.attributes) == record.scope:
-                if 0 < len(node.node_id) <= 200 and not contains_secret(node.node_id):
-                    ids.append(node.node_id)
+            candidates = live.node_ids(record.scope, source)
+            if len(candidates) == 1:
+                node_id = next(iter(candidates))
+                if 0 < len(node_id) <= 200 and not contains_secret(node_id):
+                    ids.append(node_id)
         return list(dict.fromkeys(ids))
 
     claims = [(row, ids) for row in store.claims.values() if (ids := resolve(row))]
@@ -689,20 +718,33 @@ class Worker:
     def _forget(self, memory_ids: list[str]) -> dict[str, object]:
         graph, vectors, builder = self.system.graph_db, self.system.vector_db, self.system.memory_builder
         nodes = {key: graph.get_node(key) for key in memory_ids}
+        missing = [key for key, node in nodes.items() if node is None]
         affected = {key for key, node in nodes.items() if node is not None}
+        if not affected:
+            return {"deleted": [], "missing": missing, "memory_count": len(graph.nodes),
+                    "claims_removed": 0, "cards_removed": 0}
+
+        # Compute the cascade before starting the transaction so all affected
+        # vectors, indexes and links can be restored on a failed commit.
+        entities = {key: node for key, node in graph.nodes.items()
+                    if node.node_type == NodeType.ENTITY and key not in affected}
+        if entities:
+            lost_links = {link for key in affected for link in graph.node_to_links.get(key, ())}
+            orphans = {key: node for key, node in entities.items()
+                       if lost_links.issuperset(graph.node_to_links.get(key, ()))}
+            nodes.update(orphans)
+            affected.update(orphans)
+
         store = self.claim_store
-        if store is not None and not (store.has_entries() or builder.jev_config.use_claims_and_cards):
-            store = None
         transaction = (
             memory_transaction(self.system, store, node_ids=affected, vector_ids=affected)
             if store is not None else contextlib.nullcontext()
         )
-        deleted, missing = [], []
+        deleted = []
         claims_removed, cards_removed = 0, 0
         with contextlib.redirect_stdout(sys.stderr), transaction as change:
             for key, node in nodes.items():
                 if node is None:
-                    missing.append(key)
                     continue
                 payload = node_payload(node)
                 if not graph.delete_node(key):
@@ -711,21 +753,28 @@ class Worker:
                     raise RuntimeError("failed to delete vector: " + key)
                 remove_indexed_node(builder.node_index, key)
                 deleted.append(payload)
-                if store is not None:
+            if store is not None and store.has_entries():
+                live = _StructuredSources(graph.nodes)
+                for key, node in nodes.items():
+                    if node is None:
+                        continue
+                    scope = node_scope(node.attributes)
                     results = [store.forget_source(key)]
-                    dia_id = node.attributes.get("dia_id")
-                    if isinstance(dia_id, str) and dia_id:
-                        results.append(store.forget_source(
-                            dia_id, scope=node_scope(node.attributes),
-                        ))
+                    results.extend(
+                        store.forget_source(alias, scope=scope)
+                        for alias in memory_source_aliases(node.attributes)
+                        if alias != key and not live.has_source(scope, alias)
+                    )
                     claims_removed += sum(len(result["removed_claims"]) for result in results)
                     cards_removed += sum(len(result["removed_cards"]) for result in results)
-            if deleted:
-                self.system.query_engine.node_index = builder.node_index
-                if change is None:
-                    self.system.save_memory()
-                else:
-                    change.changed = True
+                pruned = store.prune_unbacked(live.has_source)
+                claims_removed += len(pruned["removed_claims"])
+                cards_removed += len(pruned["removed_cards"])
+            self.system.query_engine.node_index = builder.node_index
+            if change is None:
+                self.system.save_memory()
+            else:
+                change.changed = True
         if deleted:
             if self._session_sources is not None:
                 for node in nodes.values():
@@ -751,6 +800,149 @@ class Worker:
         else:
             self.system.save_memory()
 
+    def _rewrite_remembered_turn(
+        self, node: EventNode, text: str,
+        attributes: dict[str, object], metadata: Mapping[str, object],
+    ) -> None:
+        builder = self.system.memory_builder
+        trg = self.system.trg_memory
+        attributes.setdefault("raw_asr_text", attributes.get("original_text") or node.content_narrative)
+        entities = (
+            metadata["entities"] if "entities" in metadata else
+            builder._simple_entity_extraction(text, speaker=str(metadata.get("speaker") or ""))
+        )
+        if not isinstance(entities, list) or any(not isinstance(item, str) for item in entities):
+            raise ValueError("entities must be a list of strings")
+        keywords = trg.keyword_enricher.extract_keywords(text)
+        attributes.update(
+            raw_content=text, original_text=text, entities=sorted(set(entities)),
+            keywords=keywords,
+        )
+        updates: dict[str, object] = {"content_narrative": text, "attributes": attributes}
+        if (encoder := getattr(trg, "encoder", None)) is not None:
+            import numpy as np
+
+            enriched = trg.keyword_enricher.enrich_content(text, metadata=attributes)
+            vector = np.asarray(getattr(encoder, "encode_document", encoder.encode)(enriched)).reshape(-1)
+            vectors = self.system.vector_db
+            prior = vectors.get_vector(node.node_id)
+            vector_metadata = {
+                **(prior.metadata if prior is not None else {}),
+                "timestamp": node.timestamp.isoformat() if node.timestamp else None,
+                "keywords": attributes["keywords"], "entities": attributes["entities"],
+            }
+            if not vector.size or not np.isfinite(vector).all():
+                raise ValueError("Invalid corrected memory vector")
+            if vectors.exists(node.node_id) and not vectors.delete_vector(node.node_id):
+                raise RuntimeError("Could not replace the prior memory vector")
+            if not vectors.add_vector(node.node_id, vector, metadata=vector_metadata):
+                raise RuntimeError("Could not index the corrected memory vector")
+            updates["embedding_vector"] = vector.tolist()
+        self.system.graph_db.update_node(node.node_id, updates)
+        remove_indexed_node(builder.node_index, node.node_id)
+        builder.index_event(node.node_id, text, attributes)
+        for term in (*entities, *keywords):
+            builder.node_index.setdefault(term.casefold(), set()).add(node.node_id)
+
+    def _reuse_remembered_turns(
+        self, reused: Sequence[tuple[GraphNode, Mapping[str, object], str]],
+    ) -> bool:
+        rewritten = {
+            node.node_id for node, metadata, text in reused
+            if isinstance(node, EventNode) and metadata.get("explicit")
+            and text and text != node.content_narrative
+        }
+        store = self.claim_store
+        transaction = (
+            memory_transaction(self.system, store, node_ids={node.node_id for node, _, _ in reused},
+                               vector_ids=rewritten)
+            if rewritten and store is not None else contextlib.nullcontext()
+        )
+        with transaction as change:
+            for existing, metadata, text in reused:
+                attributes = dict(existing.attributes or {})
+                combined = _source_event_ids(attributes) | _source_event_ids(metadata)
+                attributes["source_event_ids"] = sorted(combined)
+                if metadata.get("explicit"):
+                    attributes["explicit"] = True
+                    attributes["source"] = metadata.get("source", "explicit")
+                    if isinstance(existing, EventNode) and text and text != existing.content_narrative:
+                        self._rewrite_remembered_turn(existing, text, attributes, metadata)
+                        continue
+                existing.attributes = attributes
+            if change is not None:
+                change.changed = True
+        if rewritten:
+            self.system.query_engine.node_index = self.system.memory_builder.node_index
+            self._drilldown_index = None
+            self._drilldown_signature = ()
+        return bool(rewritten and store is not None)
+
+    def _observe_assistant_message(self, observation: object, user_text: object) -> dict[str, object]:
+        if not isinstance(observation, dict) or not isinstance(user_text, str):
+            raise ValueError("Expected assistant observation and user text")
+        content = observation.get("content")
+        if isinstance(content, str) and not content.strip():
+            return {"admitted": 0, "rejected": 0}
+        content = require_text(content, name="content", limit=MEMORY_TEXT_LIMIT)
+        if contains_secret(content):
+            return {"admitted": 0, "rejected": 1, "reason": "secret"}
+        raw = observation.get("metadata")
+        if not isinstance(raw, dict):
+            raise ValueError("Expected assistant observation metadata")
+        metadata = {key: require_text(raw.get(key), name=key, limit=200)
+                    for key in ("source_event_id", "session_id", "interaction_id")}
+        occurred_at = timestamp(require_text(observation.get("timestamp"),
+                                             name="timestamp", limit=100))
+        if occurred_at is None:
+            raise ValueError("Assistant observation timestamp is required")
+        event_id = metadata["source_event_id"]
+        existing = next((node for node in self.system.graph_db.nodes.values()
+                         if node.attributes.get("source") == "automatic_assistant"
+                         and node.attributes.get("source_event_id") == event_id), None)
+        builder = self.system.memory_builder
+        if existing is not None:
+            assessment = existing.attributes.get("jev_mem", {})
+            decision = {"status": "admitted", "memory_id": existing.node_id, "source_event_id": event_id,
+                        "score": assessment.get("admission_score"), "reason": "assistant_admitted",
+                        "signals": assessment.get("admission", {})}
+            node = existing
+        else:
+            node = builder.observe_assistant_message(
+                content, redact_memory_source(user_text)[:MEMORY_TEXT_LIMIT], occurred_at, metadata,
+            )
+            decision = builder.last_decision
+        if node is not None:
+            self.save_remember_checkpoint()
+        return {"admitted": int(node is not None), "rejected": int(node is None),
+                "decisions": [decision], "created": [node_payload(node)] if node is not None and existing is None else [],
+                "reused": [node_payload(existing)] if existing is not None else []}
+
+    def _record_task_result(self, raw: object) -> dict[str, object]:
+        if not isinstance(raw, dict):
+            raise ValueError("Expected task result")
+        summary = require_text(raw.get("summary"), name="summary", limit=MEMORY_TEXT_LIMIT)
+        if contains_secret(summary):
+            return {"admitted": 0, "rejected": 1, "reason": "secret"}
+        task_id = require_text(raw.get("task_id"), name="task_id", limit=160)
+        session_id = require_text(raw.get("session_id"), name="session_id", limit=200)
+        interaction_id = require_text(raw.get("interaction_id"), name="interaction_id", limit=200)
+        occurred_at = raw.get("occurred_at")
+        if not isinstance(occurred_at, (int, float)) or isinstance(occurred_at, bool):
+            raise ValueError("Task result timestamp is required")
+        source_event_id = f"task:{task_id}"
+        existing = self.system.graph_db.get_node(source_event_id) is not None
+        node = self.system.memory_builder.record_task_result(
+            task_id=task_id, session_id=session_id, interaction_id=interaction_id, summary=summary,
+            timestamp=datetime.fromtimestamp(occurred_at, timezone.utc), source_event_id=source_event_id,
+        )
+        self.save_remember_checkpoint()
+        return {"admitted": 1, "rejected": 0, "reason": "task_result",
+                "decisions": [{"status": "admitted", "reason": "task_result", "score": 1.0,
+                               "source_event_id": source_event_id, "memory_id": node.node_id, "signals": {}}],
+                "created": [] if existing else [node_payload(node)],
+                "reused": [node_payload(node)] if existing else []}
+
     def handle(self, request: dict[str, Any]) -> dict[str, Any]:
         store = self.claim_store
         if store is not None:
@@ -764,7 +956,7 @@ class Worker:
             observations = request.get("observations")
             if not isinstance(observations, list) or not observations:
                 raise ValueError("observations must be a non-empty list")
-            reused = []
+            reused: list[tuple[GraphNode, Mapping[str, object], str]] = []
             pending = []
             nodes = tuple(self.system.graph_db.nodes.values())
             for observation in observations:
@@ -781,33 +973,43 @@ class Worker:
                 # queue and later trigger the explicit remember tool. They are
                 # the same evidence, not two memories. Preserve one Jev node
                 # and strengthen its provenance when the explicit path wins.
-                attributes = getattr(existing, "attributes", {}) or {}
-                combined = _source_event_ids(attributes) | provenance
-                attributes["source_event_ids"] = sorted(combined)
-                if metadata.get("explicit"):
-                    attributes["explicit"] = True
-                    attributes["source"] = metadata.get("source", "explicit")
-                existing.attributes = attributes
-                reused.append(existing)
+                reused.append((existing, metadata, str(observation.get("content") or "").strip()))
             before = set(self.system.graph_db.nodes)
             with contextlib.redirect_stdout(sys.stderr):
+                saved = self._reuse_remembered_turns(reused)
                 result = (self.system.build_memory_from_conversation(pending)
                           if pending else {"admitted": 0, "rejected": 0})
-                self.save_remember_checkpoint()
+                if pending or not saved:
+                    self.save_remember_checkpoint()
             created_ids = [node_id for node_id in self.system.graph_db.nodes
                            if node_id not in before]
             if self._session_sources is not None:
                 # A delivery retry can reuse a node whose prior save failed.
-                for node_id in [*created_ids, *(node.node_id for node in reused)]:
+                for node_id in [*created_ids, *(node.node_id for node, _, _ in reused)]:
                     if key := session_key_for_node(self.system.graph_db.get_node(node_id)):
                         self._session_sources.setdefault(key, set()).add(node_id)
-            return {**result,
+            batch_decisions = result.get("decisions")
+            decisions = list(batch_decisions) if isinstance(batch_decisions, list) else []
+            decisions.extend({
+                "status": "admitted", "memory_id": node.node_id,
+                "source_event_id": str(metadata.get("source_event_id") or
+                                       min(_source_event_ids(dict(metadata)), default="")),
+                "score": 1.0, "reason": "explicit" if metadata.get("explicit") else "deduplicated",
+                "signals": {},
+            } for node, metadata, _ in reused)
+            return {**result, "decisions": decisions,
                     "admitted": int(result.get("admitted") or 0) + len(reused),
                     "deduplicated": len(reused),
                     "created": [node_payload(self.system.graph_db.nodes[node_id])
                                 for node_id in created_ids],
-                    "reused": [node_payload(node) for node in reused],
+                    "reused": [node_payload(node) for node, _, _ in reused],
                     "memory_count": len(self.system.graph_db.nodes)}
+        if operation == "observe_assistant_message":
+            with contextlib.redirect_stdout(sys.stderr):
+                return self._observe_assistant_message(request.get("observation"), request.get("user_text"))
+        if operation == "record_task_result":
+            with contextlib.redirect_stdout(sys.stderr):
+                return self._record_task_result(request.get("task"))
         if operation == "remember_episode":
             from boxagent.infrastructure.memory.visual_episode import store_visual_episode
             with contextlib.redirect_stdout(sys.stderr):
@@ -921,12 +1123,10 @@ class Worker:
             preserve_layout = bool(context.metadata.get("temporal_evidence_policy"))
             base = None
             turns = []
-            structured_scope = (
-                _resolve_scope(scope, published=published, graph=graph) if mode == "deep" else ""
-            )
+            structured_scope = _resolve_scope(scope, published=published, graph=graph)
             scoped_turns: set[str] = set()
             started = time.perf_counter()
-            if mode == "deep" and safe_evidence and published:
+            if safe_evidence and published:
                 for node in graph.values():
                     turn = dialogue_turn(
                         node.node_id, _enum_value(node.node_type), node.attributes,
@@ -934,24 +1134,49 @@ class Worker:
                     )
                     if turn is not None:
                         turns.append(turn)
-                        if hybrid and node_scope(node.attributes) == structured_scope:
+                        if (mode == "direct" or hybrid) and node_scope(node.attributes) == structured_scope:
                             scoped_turns.add(turn.key)
                 base = expand_dialogue(
                     question, turns, anchor_keys, safe_evidence, preserve_layout=preserve_layout,
                     exchange_turn_ids=scoped_turns,
                 )
-            if (mode == "deep" and safe_evidence and store is not None
+            if (not pending and (mode == "direct" or safe_evidence) and store is not None
                     and config.use_claims_and_cards and store.has_entries()
                     and structured_mode != "off"):
                 legacy = structured_mode == "prefix_legacy"
-                seen = anchor_set | ({turn.key for turn in base.support} if hybrid and base else set())
-                records = self._select_structured_records(
-                    question, store=store, scope=structured_scope, anchor_ids=seen,
-                    require_topical_match=not legacy, max_claims=8 if legacy else 6,
-                    max_cards=6 if legacy else 4, max_drilldown_nodes=8 if hybrid else 0,
-                    hybrid=hybrid,
+                seen = anchor_set | (
+                    {turn.key for turn in base.support} if (mode == "direct" or hybrid) and base else set()
                 )
+                if mode == "direct":
+                    records = self._select_structured_records(
+                        question, store=store, scope=structured_scope, anchor_ids=seen,
+                        require_topical_match=True, max_claims=4, max_cards=2,
+                        max_drilldown_nodes=4, hybrid=True,
+                    )
+                else:
+                    records = self._select_structured_records(
+                        question, store=store, scope=structured_scope, anchor_ids=seen,
+                        require_topical_match=not legacy, max_claims=8 if legacy else 6,
+                        max_cards=6 if legacy else 4, max_drilldown_nodes=8 if hybrid else 0,
+                        hybrid=hybrid,
+                    )
                 drilldown_keys = records.drilldown_node_ids
+                result["claims"] = [
+                    {"claim_id": _inspect_text(row.claim_id), "subject": _inspect_text(row.subject),
+                     "predicate": _inspect_text(row.predicate), "value": _inspect_text(row.value),
+                     "polarity": row.polarity, "status": row.status,
+                     "valid_from": _inspect_text(row.valid_from),
+                     "valid_until": _inspect_text(row.valid_until),
+                     "source_ids": [_inspect_text(_dia_id(node) or node.node_id) for node in sources]}
+                    for row, sources in sorted(records.claims, key=lambda pair: pair[0].status != "active")
+                ]
+                result["cards"] = [
+                    {"card_id": _inspect_text(row.card_id), "session_id": _inspect_text(row.session_id),
+                     "date": _inspect_text(row.date), "topic": _inspect_text(row.topic),
+                     "person": _inspect_text(row.person), "summary": _inspect_text(row.summary),
+                     "source_ids": [_inspect_text(_dia_id(node) or node.node_id) for node in sources]}
+                    for row, sources in records.cards
+                ]
             if base is not None:
                 expanded = base
                 if drilldown_keys:

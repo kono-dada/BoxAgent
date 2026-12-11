@@ -10,18 +10,18 @@ from boxagent.infrastructure.runtimes.codex.app_server import resolve_codex_runt
 from boxagent.infrastructure.runtimes.codex.computer_use import resolve_computer_use_client
 
 
-def main():
+def main() -> int:
     settings = load_settings()
     failures = []
 
-    def check(name, condition, detail=""):
+    def check(name: str, condition: bool, detail: str = "") -> None:
         print(f"{'通过' if condition else '缺失'}：{name}" + (f"（{detail}）" if detail else ""))
         if not condition:
             failures.append(name)
 
     check("Apple Silicon macOS", platform.system() == "Darwin" and platform.machine() == "arm64")
     check("宿主 Python 3.12.x", sys.version_info[:2] == (3, 12), platform.python_version())
-    for module in ("AppKit", "Quartz", "pyaudio", "websockets", "PIL", "zstandard"):
+    for module in ("AppKit", "Quartz", "pyaudio", "websockets", "python_socks", "PIL", "zstandard"):
         check(f"宿主依赖 {module}", importlib.util.find_spec(module) is not None)
 
     for name, executable, lock in (("视觉环境", settings.perception_python, "vision"),
