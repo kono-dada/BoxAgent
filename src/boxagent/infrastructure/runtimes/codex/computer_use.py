@@ -1,10 +1,46 @@
 """Locate the native Computer Use client used by the Codex Runtime."""
 
+import asyncio
 import os
+import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from boxagent.core.errors import TaskFailure
+
+_MAC_CLIENT = Path("Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/"
+                   "SkyComputerUseClient")
+
+
+@dataclass(frozen=True)
+class MacComputerUseService:
+    bundle: Path
+    codex: Path
+    native_home: Path
+
+    @classmethod
+    def for_client(
+        cls, client: Path | None, codex: Path, native_home: Path,
+    ) -> "MacComputerUseService | None":
+        if sys.platform != "darwin" or client is None:
+            return None
+        for bundle in client.parents:
+            if bundle.name == "Codex Computer Use.app" and bundle / _MAC_CLIENT == client:
+                return cls(bundle, codex, native_home)
+        return None
+
+    def environment(self) -> dict[str, str]:
+        return {"PATH": f"{self.codex.parent}{os.pathsep}{os.defpath}",
+                "CODEX_HOME": str(self.native_home)}
+
+    async def launch(self) -> None:
+        # LaunchServices owns the signed UI agent and reuses an existing instance.
+        command = ["/usr/bin/open", "-g", "-a", str(self.bundle)]
+        for key, value in self.environment().items():
+            command.extend(("--env", f"{key}={value}"))
+        await asyncio.to_thread(subprocess.run, command, check=True, timeout=5,
+                                capture_output=True)
 
 
 def resolve_computer_use_home(codex_home: str | Path | None = None) -> Path:
@@ -33,10 +69,7 @@ def resolve_computer_use_client(codex_home: str | Path | None = None) -> Path:
             "尚未配置 Windows 电脑操作执行器，无法执行此任务。请安装兼容的 Computer Use MCP "
             "执行器并设置 BOXAGENT_COMPUTER_USE_CLIENT，然后重启。",
         )
-    client = root / (
-        "computer-use/Codex Computer Use.app/Contents/SharedSupport/"
-        "SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"
-    )
+    client = root / "computer-use/Codex Computer Use.app" / _MAC_CLIENT
     if not client.is_file():
         raise TaskFailure("computer_use_unavailable", "未安装 Codex Computer Use 执行器")
     return client

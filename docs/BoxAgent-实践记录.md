@@ -3194,3 +3194,17 @@ Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口�
 已选硬件屏被 macOS 提升为主屏，并从通用名称 Monitor 更新为 DELL P2723QE，启动时退回普通桌宠。扩展模式下已选实体屏保持硬件舞台，不依赖主副屏顺序。通用名称恢复限同一编号且只有一个外接显示器，已知型号仍按名称匹配。重新选择当前硬件屏会保留实体屏编号并保存当前名称。 [显示识别](../web/panel/desktop/displays.cjs) · [舞台状态](../web/panel/desktop/host.cjs)
 
 本机按原入口重启，保留 127%。恢复到 Dell 屏的 1920×1080 逻辑全屏舞台，人物窗口从普通桌宠约 215 点高恢复到 1063 点。Engine 就绪，核对了真实 3840×2160 屏幕截图。面板构建、209 项面板测试及 `check_electron_ui.py` 通过，普通桌宠三种姿态与原 RGBA 基线一致。
+
+### 2026-12-07 · macOS 独立桌面操作服务启动与就绪检查
+
+在 LoL 和音乐任务中，外层 App Server 已完成握手，原生 Computer Use 在首次读取应用时返回内部 App Server 提前退出。桌面任务现在用 LaunchServices 在后台启动已安装的 Codex Computer Use.app，并给服务和 MCP 客户端传入本次选定的 Codex CLI 目录及原生配置目录。动态桌面工具在每个任务首次操作前读取应用列表，遇到启动错误或预检超时会限次重试读取。点击和输入保持单次派发。[独立服务](../src/boxagent/infrastructure/runtimes/codex/computer_use.py) · [就绪检查](../src/boxagent/infrastructure/runtimes/codex/app_server.py) · [故障回归](../tests/test_computer_use_configuration.py)
+
+本机在精简 PATH 下完成真实应用列表读取，当时 ChatGPT 已运行。完全退出宿主后的独立冷启动待验证。故障回归覆盖预检超时、服务提前退出、权限拒绝、窗口读取恢复以及点击结果不确定时避免重复派发。Ruff、严格 mypy、使用项目环境的 Pyright 通过。离线全量 pytest 910 项通过、45 项跳过、157 个子测试通过。
+
+### 2026-12-08 · 连续桌面任务复用独立服务的就绪状态
+
+12 月 7 日拍摄会话中，9 个任务返回桌面就绪超时。产品工作树按任务重置了就绪标记，并在复用 App Server 时再次调用 LaunchServices。现在只在新进程启动时打开原生服务，成功的检查跨任务有效。原生服务报启动故障、传输中断或工具 RPC 超时会使状态失效。冷启动探针及其恢复共用 8 秒配置预算；单纯的应用列表读取超时直接返回，只有明确的启动故障才触发重连。点击和输入只派发一次。[实现](../src/boxagent/infrastructure/runtimes/codex/app_server.py) · [回归](../tests/test_computer_use_configuration.py)
+
+在本机产品工作树改前、改后各启动一个独立 App Server，各连续租用三次，每次真实调用一次只读 list_apps。日志中的就绪检查次数从 3 次降至 1 次，两次后续任务由 2 次降至 0 次，六次读取全部成功。应用列表与窗口内容均未写入测量记录。两轮实测均未出现拍摄时的超时；原生服务已运行，彻底退出 ChatGPT 后的冷启动仍待验证。[测量条件与原始计数](../experiments/performance/2026-12-08-desktop-readiness-reuse/measurements.json)
+
+Ruff、strict mypy（259 个文件）、项目解释器下的 Pyright 1.1.414 均无诊断。全量 pytest 913 项通过、45 项跳过；桌面服务专项 13 项通过。

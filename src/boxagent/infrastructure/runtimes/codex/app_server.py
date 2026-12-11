@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -16,6 +17,7 @@ from boxagent.agent.runtime.contracts import ToolObservationSink
 from boxagent.agent.runtime.models import ModelProfile, RuntimeMessage
 from boxagent.core.paths import RESOURCE_ROOT as PROJECT_ROOT
 from boxagent.infrastructure.runtimes.codex.computer_use import (
+    MacComputerUseService,
     resolve_computer_use_client,
     resolve_computer_use_home,
 )
@@ -32,6 +34,8 @@ type _ToolCallback = Callable[[str, _RpcObject], Awaitable[_RpcObject]]
 type _Approval = Callable[[_RpcObject], Awaitable[bool]]
 type _Progress = Callable[[str, str], None]
 
+_DESKTOP_PROBE_BUDGET = 8.0
+
 
 class _Log(Protocol):
     def __call__(self, event: str, /, **data: object) -> None: ...
@@ -39,6 +43,16 @@ class _Log(Protocol):
 
 class _PermissionCheck(Protocol):
     def __call__(self, params: _RpcObject, /, *, stopped: bool) -> bool: ...
+
+
+def _native_service_starting(result: _RpcObject) -> bool:
+    return bool(result.get("isError")) and any(
+        part.get("type") == "text" and (
+            "codex app-server exited before returning" in str(part.get("text", ""))
+            or "bootstrapTimedOut" in str(part.get("text", ""))
+        )
+        for part in result.get("content", []) if isinstance(part, dict)
+    )
 
 
 def resolve_codex_runtime(workspace: str | Path = PROJECT_ROOT) -> Path:
@@ -128,6 +142,8 @@ class CodexAppServer:
         self.reader: asyncio.Task[None] | None = None
         self.stderr: TextIO | None = None
         self.client: Path | None = None
+        self.mac_service: MacComputerUseService | None = None
+        self.desktop_ready = False
         self.pending: dict[int, asyncio.Future[_RpcObject]] = {}
         self.callbacks: set[asyncio.Task[None]] = set()
         self.sequence = 0
@@ -278,6 +294,10 @@ class CodexAppServer:
         notify = "notify=" + json.dumps(notifier)
         arguments = [str(executable), "app-server", "--stdio", "-c", mcp,
                      "-c", notify]
+        if self.mac_service:
+            for key, value in self.mac_service.environment().items():
+                arguments.extend(("-c", f"mcp_servers.boxagent_cua.env.{key}="
+                                  + json.dumps(value, ensure_ascii=False)))
         for override in self.model_config_overrides():
             arguments.extend(("-c", override))
         return arguments
@@ -368,6 +388,7 @@ class CodexAppServer:
             error = exc
             self.log("reader_failed", error=repr(exc), traceback=traceback.format_exc())
         finally:
+            self.desktop_ready = False
             futures = list(self.pending.values())
             if self.completed is not None:
                 futures.append(self.completed)
@@ -492,7 +513,70 @@ class CodexAppServer:
                     raise asyncio.CancelledError
                 await asyncio.sleep(.2)
 
+    async def _launch_mac_service(self, service: MacComputerUseService) -> None:
+        try:
+            await service.launch()
+        except (OSError, subprocess.SubprocessError) as exc:
+            # An already-running service can still answer the readiness probe.
+            self.log("desktop_service_launch_failed", error=str(exc))
+
+    async def _desktop_probe(self, service: MacComputerUseService) -> _RpcObject:
+        attempt = 0
+        try:
+            async with asyncio.timeout(_DESKTOP_PROBE_BUDGET):
+                for attempt, delay in enumerate((0.0, 0.4, 1.2), start=1):
+                    if delay:
+                        await asyncio.sleep(delay)
+                    if self.stopped:
+                        raise asyncio.CancelledError
+                    result = await self._call_tool("list_apps", {}, timeout=_DESKTOP_PROBE_BUDGET)
+                    if not _native_service_starting(result):
+                        break
+                    if attempt == 1:
+                        self.report("connecting", "正在重新连接桌面操作服务")
+                        await self._launch_mac_service(service)
+        except TimeoutError:
+            # A slow inventory may still be running in the native service.
+            result = {"isError": True, "content": [
+                {"type": "text", "text": "桌面操作服务就绪检查超时。"}]}
+        if not result.get("isError") and not (
+            result.get("content") or result.get("structuredContent")
+        ):
+            result = {"isError": True, "content": [
+                {"type": "text", "text": "桌面操作服务未返回应用列表。"}]}
+        self.desktop_ready = not result.get("isError", False)
+        self.log("desktop_service_probe", ready=self.desktop_ready, attempts=attempt)
+        return result
+
     async def call_tool(self, operation: str, arguments: _RpcObject) -> _RpcObject:
+        service = self.mac_service
+        if service is None:
+            return await self._call_tool(operation, arguments)
+        for attempt in range(2):
+            if not self.desktop_ready:
+                probe = await self._desktop_probe(service)
+                if not self.desktop_ready:
+                    return {**probe, "content": [*probe.get("content", []),
+                            {"type": "text", "text": "桌面服务尚未就绪，本次操作尚未发出。"}]}
+                if operation == "list_apps" and not arguments:
+                    return probe
+            if self.stopped:
+                raise asyncio.CancelledError
+            try:
+                result = await self._call_tool(operation, arguments)
+            except (TimeoutError, ConnectionError):
+                self.desktop_ready = False
+                raise
+            if not _native_service_starting(result):
+                return result
+            self.desktop_ready = False
+            if attempt or operation not in {"list_apps", "get_app_state"}:
+                break
+            await self._launch_mac_service(service)
+        return result
+
+    async def _call_tool(self, operation: str, arguments: _RpcObject, *,
+                         timeout: float = 120) -> _RpcObject:
         # RPC 顶层的 threadId 只负责路由；原生光标通过 MCP 元数据关联轮次。
         thread_id = self.thread_id or self.discovery_thread_id
         metadata: dict[str, object] = {"threadId": thread_id}
@@ -506,7 +590,7 @@ class CodexAppServer:
             operation, server_name = reverse[operation], "node_repl"
         return await self.rpc("mcpServer/tool/call", {
             "threadId": thread_id, "server": server_name, "tool": operation,
-            "_meta": metadata, "arguments": arguments})
+            "_meta": metadata, "arguments": arguments}, timeout=timeout)
 
     async def ensure_thread(
         self,
@@ -753,6 +837,11 @@ class CodexAppServer:
             self.client = self.windows_skill.command
         else:
             self.client = resolve_computer_use_client(self.computer_use_home)
+        self.mac_service = MacComputerUseService.for_client(
+            self.client, executable, self.computer_use_home)
+        self.desktop_ready = False
+        if self.mac_service:
+            await self._launch_mac_service(self.mac_service)
         arguments = self.launch_arguments(executable, self.client)
         env = self.launch_environment()
         self.output.mkdir(parents=True, exist_ok=True)
