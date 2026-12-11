@@ -217,6 +217,8 @@ class DesktopHost {
         stage.setBounds(bounds);
         if (!avatarWindowsOpen(pet)) return;
         stage.setSimpleFullScreen(true);
+        if (!avatarWindowsOpen(pet)) return;
+        this.setCompanionLevel(stage, 0, true);
       }
       // Simple fullscreen can change the native frame. Use its actual origin
       // when converting the avatar's screen position to the stage canvas.
@@ -662,6 +664,9 @@ class DesktopHost {
       const previous = screen.getDisplayMatching(frame);
       const display = this.displayTarget ? this.preferredDisplay(displays, primary) : previous;
       this.placePet(pet, display, display.id !== previous.id);
+      // A display reconfiguration can drop the native stage level without changing its mode.
+      if (avatarWindowsOpen(pet) && this.isSceneDisplay(displays, primary))
+        this.setCompanionLevel(pet.stage, 0, true);
     }
     this.taskSide = null;
     this.positionBubble();

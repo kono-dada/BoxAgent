@@ -639,6 +639,20 @@ test('the selected hardware screen keeps its stage when macOS makes it primary',
   assert.equal(host.displayState().active_display_profile, 'desktop');
 });
 
+test('resizing the hardware display restores the stage above the macOS menu bar', async t => {
+  const { host, screen } = await fixture(t, {
+    preference: JSON.stringify({ version: 2, target: '2', profile: 'hardware' }),
+  });
+  const stage = host.current.stage;
+  assert.equal(stage.isSimpleFullScreen(), true);
+  stage.setAlwaysOnTop(true, 'floating', 0);
+  screen.emit('display-metrics-changed', {}, screen.displays[1], ['workArea']);
+  assert.deepEqual(stage.topLevel, [true, 'screen-saver', 0]);
+  assert.deepEqual(host.current.window.topLevel, [true, 'screen-saver', 1]);
+  assert.deepEqual(stage.getBounds(), screen.displays[1].bounds);
+  assert.equal(stage.isSimpleFullScreen(), true);
+});
+
 test('hotplug restores the named display after renumbering, including a pending avatar', async t => {
   const { host, screen } = await fixture(t);
   host.setPetDisplay('2');
