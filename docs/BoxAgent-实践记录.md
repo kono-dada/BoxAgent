@@ -3289,3 +3289,7 @@ Ruff、严格 mypy、使用项目解释器的 Pyright 1.1.414 均无诊断。离
 在本机产品工作树改前、改后各启动一个独立 App Server，各连续租用三次，每次真实调用一次只读 list_apps。日志中的就绪检查次数从 3 次降至 1 次，两次后续任务由 2 次降至 0 次，六次读取全部成功。应用列表与窗口内容均未写入测量记录。两轮实测均未出现拍摄时的超时；原生服务已运行，彻底退出 ChatGPT 后的冷启动仍待验证。[测量条件与原始计数](../experiments/performance/2026-12-08-desktop-readiness-reuse/measurements.json)
 
 Ruff、strict mypy（259 个文件）、项目解释器下的 Pyright 1.1.414 均无诊断。全量 pytest 913 项通过、45 项跳过；桌面服务专项 13 项通过。
+
+### 2026-12-11 · CI 检出 VRM 动作资源
+
+PR #24 的 Ubuntu 面板任务通过面板测试后，4 个 VRM 导入用例读到 Git LFS 指针，提前报出资源缺失。面板任务现在通过 checkout 下载 LFS 内容，以便用仓库的共享动作包验证导入。[CI 配置](../.github/workflows/verify.yml) · [导入测试](../web/vrm/tests/import.test.js)。本地在 Node 22 下执行 `make check-vrm`，构建成功，45 项测试通过。
