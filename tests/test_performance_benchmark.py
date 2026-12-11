@@ -24,7 +24,13 @@ def test_resource_summary_omits_partial_tree_footprint_and_reused_pid_counters(
         return SAMPLER["Sample"](0, elapsed, processes, {}, [], [], 0, False, 200, 0.4)
 
     power_path = tmp_path / "power.txt"
-    power_path.write_text("CPU Power: 100 mW\nGPU Power: 200 mW\nCPU Power: 300 mW\n")
+    power_path.write_text(
+        "*** Sampled system activity (Mon Dec  7 15:41:53 2026 +0800) (1005.60ms elapsed) ***\n"
+        "**** Processor usage ****\nCPU Power: 100 mW\nGPU Power: 200 mW\n"
+        "**** GPU usage ****\nGPU Power: 202 mW\n"
+        "*** Sampled system activity (Mon Dec  7 15:41:54 2026 +0800) (1012.25ms elapsed) ***\n"
+        "**** Processor usage ****\nCPU Power: 300 mW\n"
+    )
     report = SAMPLER["benchmark_summary"]([
         sample(0, 10, 80),
         sample(1, 10, 180),

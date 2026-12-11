@@ -134,6 +134,13 @@ class MetricEvent(TypedDict):
     state: dict[str, bool | str]
 
 
+class PowerSample(TypedDict):
+    ending_second: float | None
+    elapsed_ms: float
+    cpu_mw: float | None
+    gpu_mw: float | None
+
+
 @dataclass(frozen=True)
 class Process:
     pid: int
@@ -675,15 +682,44 @@ def process_resources(rows: list[Sample]) -> dict[str, dict[str, float]]:
     }
 
 
+def parse_power_samples(power: str) -> list[PowerSample]:
+    header = re.compile(
+        r"^\*\*\* Sampled system activity \(([^\n]+)\) \((\d+(?:\.\d+)?)ms elapsed\) \*\*\*$",
+        re.MULTILINE,
+    )
+    boundaries = list(header.finditer(power))
+    samples: list[PowerSample] = []
+    for index, boundary in enumerate(boundaries):
+        next_start = boundaries[index + 1].start() if index + 1 < len(boundaries) else len(power)
+        window = power[boundary.end():next_start]
+        try:
+            stamp = datetime.strptime(boundary[1], "%a %b %d %H:%M:%S %Y %z").timestamp()
+        except ValueError:
+            stamp = None
+        # Processor usage comes first and can repeat GPU Power under GPU usage later.
+        cpu = re.search(r"^CPU Power:[ \t]+(\d+(?:\.\d+)?) mW", window, re.MULTILINE)
+        gpu = re.search(r"^GPU Power:[ \t]+(\d+(?:\.\d+)?) mW", window, re.MULTILINE)
+        samples.append({
+            "ending_second": stamp, "elapsed_ms": float(boundary[2]),
+            "cpu_mw": float(cpu[1]) if cpu else None, "gpu_mw": float(gpu[1]) if gpu else None,
+        })
+    return samples
+
+
+def summarize_power(samples: list[PowerSample]) -> dict[str, dict[str, float | int | None]]:
+    readings = {
+        "CPU": [sample["cpu_mw"] for sample in samples],
+        "GPU": [sample["gpu_mw"] for sample in samples],
+    }
+    summary: dict[str, dict[str, float | int | None]] = {}
+    for component, series in readings.items():
+        values = [value for value in series if value is not None]
+        summary[component] = {"samples": len(values), "median": median(values) if values else None}
+    return summary
+
+
 def benchmark_summary(rows: list[Sample], power_path: Path | None) -> dict[str, object]:
     power = power_path.read_text(errors="replace") if power_path is not None else ""
-    power_mw = {}
-    for component in ("CPU", "GPU"):
-        values = [
-            float(match) for match in re.findall(rf"^{component} Power:\s+(\d+(?:\.\d+)?)\s+mW",
-                                                  power, re.MULTILINE)
-        ]
-        power_mw[component] = {"samples": len(values), "median": median(values) if values else None}
     return {
         "input_activity_detected": any(
             row.input_idle_seconds is not None
@@ -697,7 +733,7 @@ def benchmark_summary(rows: list[Sample], power_path: Path | None) -> dict[str, 
             any(p["role"] == "lol_game" for p in row.processes) for row in rows
         ),
         "process_resource_medians": process_resources(rows),
-        "system_power_mw": power_mw,
+        "system_power_mw": summarize_power(parse_power_samples(power)),
     }
 
 

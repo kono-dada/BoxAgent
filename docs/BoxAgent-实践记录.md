@@ -3182,6 +3182,30 @@ Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口�
 把 S1/S2/S3 场景与逐项提交门禁写入计划。现有 macOS 采样脚本支持标准场景元数据，并从 `proc_pid_rusage` 记录 Footprint、写入和唤醒计数。120 秒采样演练记录 121 个采样点，整树 RSS 与 Footprint 中位数为 491.594 和 3092.722 MiB，分别按内核 RSS 和进程 Footprint 汇总。本机接电，双屏，语音/总结关闭；检测到输入活动，且非交互 sudo 无权采集功耗。演练用于验证采集链路。S1/S2 正式基线和 S3 训练局复测待采。[计划](plans/performance-optimization-plan.md) · [原始采样与口径](../experiments/performance/2026-12-07-phase-0/measurements.json)
 
 隔离 Electron 用主屏原生 2× 与 1024 阴影贴图采集待机、说话和招呼。独立启动两次，三种姿态的角色与阴影 RGBA 像素差异均为 0，并检查舞台边缘。原生点击测试在角色所在屏幕放置控制台，等待 WindowServer 报告控制台比角色窗口更高。标准桌面冒烟、原生层级与气泡锚点均通过。Ruff、严格 mypy 和 Pyright 通过。工作树 pytest 899 项通过、45 项跳过、152 个子测试通过，面板和 VRM 均构建成功，分别通过 206 和 45 项测试。
+### 2026-12-07 · 待机补采与源码扫描单项基线
+
+在接电双屏、语音和屏幕总结关闭的 Dev 环境补采 120.005 秒，共 121 个样本。120 个采样点的最近输入发生在采样开始后，整机 CPU/GPU 功耗因 sudo 未授权而缺测。该轮继续标为采集演练。 [待机补采](../experiments/performance/2026-12-07-phase-0-followup/measurements.json)
+
+独立调用当前 `EngineBridge._source_snapshot`，热缓存下预热一轮、计时 16 轮、另用 Python C 调用探针计数一轮。一次扫描覆盖 267 个路径，记录 272 次 `stat`、166 次 `scandir` 和 0 次 `open` 调用，16 轮墙钟耗时中位数 3.279 ms。调用计数仅覆盖该函数的 Python 接口，可用于 Step 1 前后同条件复测。 [源码扫描单项测量](../experiments/performance/2026-12-07-source-watch-probe/measurements.json)
+
+### 2026-12-07 · 待机功耗授权复测
+
+在同一接电双屏环境关闭语音和屏幕总结，终端授权后采到 121 个系统快照、120 个功耗窗口。修正 `powermetrics` 的解析，按窗口取一次 CPU/GPU 读数，避免把 GPU 小节的重复值也计作样本。全段 CPU/GPU 功耗中位数为 413.5 / 171.5 mW。 [逐秒采样](../experiments/performance/2026-12-07-s1-authorized/measurements.json)
+
+首次输入约在 118.4 秒，输入前有效系统快照 119 个，保守对齐的功耗窗口 115 个。该静置段 CPU/GPU 中位数为 411 / 171 mW，BoxAgent 进程树 RSS / Footprint 中位数为 482.250 / 3130.034 MiB。静置段略短于 120 秒正式基线门槛。Ruff、mypy、Pyright 通过，pytest 899 项通过、45 项跳过。 [功耗解析测试](../tests/test_performance_benchmark.py)
+
+### 2026-12-07 · S1 静置 150 秒重录
+
+接电双屏、语音与屏幕总结关闭，150.003 秒内无输入，对局样本为 0，Engine 和显示配置首尾一致。151 个快照中，BoxAgent 进程树 RSS / Footprint 中位数为 415.766 / 3101.050 MiB，桌面服务 CPU 中位数为单逻辑核的 1%，中断唤醒中位数为 9 次/秒。 [逐秒记录](../experiments/performance/2026-12-07-s1-retake/measurements.json)
+
+150 个功耗窗口的整机 CPU / GPU 中位数为 12513 / 188 mW。CPU 从首 30 个窗口的 538 mW 升至下一组的 15112 mW，整机 Swap 净增 204.37 MiB。采集缺少同期全进程明细，无法定位额外负载。记录可作为本轮进程待机基线，整机 CPU 功耗复测时需匹配后台负载。
+
+### 2026-12-07 · S2 办公交互采样与系统调用对齐
+
+接电双屏，语音和总结关闭。第一轮 `powermetrics` 的 tasks 采样在第 29 个窗口提前退出。改用独立的功耗采样和两秒一次的进程 CPU 快照后，S2 重录得到 121 个系统快照和 120 个功耗窗口，整机 CPU/GPU 中位数为 1067 / 185 mW。前台记录覆盖四个应用和终端，本轮作为实际办公交互记录。固定双应用节奏与 Electron 消息 IPC 计数待补。 [逐秒记录](../experiments/performance/2026-12-07-s2-office/measurements.json)
+
+把 `fs_usage` 原始轨迹裁到同一 120 秒窗口后，桌面服务有 42,547 次 `stat64` 与 26,062 次 `open`，其中源码目录分别占 42,390 与 26,062 次。按文件操作间隔分组得到 157 轮，每轮 271 次 `stat64`、166 次 `open`，轮间距中位数 764.5 ms。Electron 主进程记录到 242 次 `stat64`、2 次 `write`。周期与当前源码扫描吻合，可用相同采样复测扫描关闭后的文件操作。生产代码沿用当前版本。
+
 ### 2026-12-07 · LoL 全屏悬浮球恢复
 
 4K 独占全屏对局中，游戏识别与陪玩状态仍有效，悬浮球已处于屏蔽层上一层，但 WindowServer 报告旧窗口不在屏幕上。重新开启陪玩仍复用不可见的窗口，同层新建的临时透明面板可见。沿用现有前台游戏检测和同一份窗口列表，连续两次确认已提层的悬浮球不可见时重建一次，保留展开状态。 [窗口恢复](../web/panel/desktop/host.cjs) · [回归测试](../web/panel/tests/desktop-displays.test.cjs)
@@ -3207,6 +3231,16 @@ Ruff、严格 mypy、Pyright、面板构建通过。离线 pytest 899 项通过�
 已选硬件屏被 macOS 提升为主屏，并从通用名称 Monitor 更新为 DELL P2723QE，启动时退回普通桌宠。扩展模式下已选实体屏保持硬件舞台，不依赖主副屏顺序。通用名称恢复限同一编号且只有一个外接显示器，已知型号仍按名称匹配。重新选择当前硬件屏会保留实体屏编号并保存当前名称。 [显示识别](../web/panel/desktop/displays.cjs) · [舞台状态](../web/panel/desktop/host.cjs)
 
 本机按原入口重启，保留 127%。恢复到 Dell 屏的 1920×1080 逻辑全屏舞台，人物窗口从普通桌宠约 215 点高恢复到 1063 点。Engine 就绪，核对了真实 3840×2160 屏幕截图。面板构建、209 项面板测试及 `check_electron_ui.py` 通过，普通桌宠三种姿态与原 RGBA 基线一致。
+
+### 2026-12-07 · 源码扫描开关隔离 A/B
+
+同一工作树调用真实 `EngineBridge._start` 的后台任务调度，替代 Engine 连接和事件输出，分别设置 `BOXAGENT_ENGINE_WATCH=1/0` 各跑约 12 秒。源码扫描 16 → 0 次，Python 的 `stat/scandir` 分别从 4336/2656 → 0/0，两组均没有 Engine 重启。此轮口径为独立进程的 Python 调用，待机功耗、实际系统调用、唤醒和游戏帧时间仍以整机阶段复测。 [原始计数](../experiments/performance/2026-12-07-source-watch-ab/measurements.json)
+
+### 2026-12-07 · 源码扫描开关与待机功耗实测
+
+同一台接电 Mac、同一扩展屏幕配置，语音、陪玩和屏幕总结关闭。用真实 Dev 先关后开源码扫描，分别取 `powermetrics` 的 120 个约一秒功耗窗口。开启 → 关闭时，CPU/GPU/ANE 合计中位数 4.911 → 5.790 W，均值 5.799 → 5.957 W。桌面服务的 CPU 中位数从单逻辑核的 2% 降至采样分辨率下的 0%，中断唤醒中位数从约 9 降至 6 次/秒。
+
+开启段有多次输入，进程采样 87 点，关闭段 121 点。开启段合计功耗的四个 30 秒中位数为 9.271、5.973、3.438、3.255 W，负载随时间明显变化。两组仅各一次，本轮未测得可归因于关闭扫描的整机功耗下降。指标覆盖芯片的 CPU、GPU 和 ANE，不含屏幕及墙插耗电。切组后续测通过 macOS 授权运行，结束时 Dev 继续以扫描开启运行。 [逐秒功耗及原始采样位置](../experiments/performance/2026-12-07-source-watch-power/measurements.json)
 
 ### 2026-12-07 · 硬件舞台覆盖菜单栏
 
