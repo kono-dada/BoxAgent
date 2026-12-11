@@ -62,6 +62,7 @@ BOXAGENT_VRM_BASELINE_REFERENCE="$PWD/.runtime/checks/vrm-reference" \
 
 1. 普通桌面模式评估把透明舞台收缩到角色渲染、脚底阴影和气泡锚点所需范围；硬件副屏继续用完整舞台。位置移动保持像素尺度、跨屏和全屏空间切换行为。验收原尺寸图、阴影边距、拖拽、遮挡和气泡停靠。
 2. 逐类试验低频窗口隐藏约 60 秒后销毁，重开恢复有效操作状态。至少覆盖托盘菜单、任务窗、游戏 Dock、控制台和相机各自的关闭语义、重开延迟及焦点。
+3. 用同一 4K 训练场景比较当前陪玩、只隐藏游戏悬浮球、再追加隐藏同屏透明舞台。保持屏幕总结设置一致，记录 WindowServer CPU 与 LoL 呈现帧时间，单独计算两次隐藏的差值。 [悬浮层对照](../lol-performance-capture.md#4k-训练模式的悬浮层对照)
 
 入口在 `web/panel/desktop/host.cjs` 和 `layout.cjs`。复测 Electron 进程数、总 Footprint、WindowServer CPU 和系统 GPU 功耗。
 
@@ -76,6 +77,7 @@ BOXAGENT_VRM_BASELINE_REFERENCE="$PWD/.runtime/checks/vrm-reference" \
 
 1. 用进程树证据逐个审计 Codex App Server、微信执行器、意图和 Jev-Mem。先核实当前懒加载，再改仍常驻且无需保活的进程。每个 Worker 分测冷启、空闲回收、取消和重复使用。
 2. 单独评估无依赖冲突的轻量 Worker 合并到 Engine。验证吞吐、事件循环阻塞、失败隔离和关停时状态。
+3. 试 Jev-Mem 延迟预热时，固定模型、记忆库和首次检索输入，用新 Worker 分别采依赖加载后、编码器权重加载并预热后、图与向量索引载入后、首个语义召回后的 Physical Footprint 中位数。用阶段增量估算编码器和索引各占本轮稳定值的比例。另记固定底座、缓存及分配器残差，保留现有 1.57 GiB 作为历史总量对照。同步测首次召回延迟。
 
 入口在 `src/boxagent/bootstrap/engine.py`、`memory.py` 和实际运行时工厂。复测启动一分钟后常驻进程数、RSS/Footprint 以及首次真实任务延迟。
 

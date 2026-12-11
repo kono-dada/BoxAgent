@@ -7,6 +7,9 @@ from pathlib import Path
 CAPTURE = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "scripts/experiments/capture_game_performance.py")
 )
+ALIGN = runpy.run_path(
+    str(Path(__file__).resolve().parents[1] / "scripts/experiments/align_lol_vision.py")
+)
 
 
 def test_process_roles_use_parent_chain_and_omit_arguments() -> None:
@@ -68,3 +71,40 @@ def test_event_capture_skips_history_and_keeps_only_timing_and_flags(tmp_path: P
         False,
     )
     assert tail.read() == ([], 0, False)
+
+
+def test_metal_alignment_keeps_partial_buckets_out_of_phase_only_counts(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    def row(second: int) -> dict[str, object]:
+        return {
+            "Start Date": datetime.fromtimestamp(second, UTC).isoformat(),
+            "End Date": datetime.fromtimestamp(second + 1, UTC).isoformat(),
+            "Frame-On-Glass Interval Stats": {"Count": 40, "Max (ms)": 34.0},
+            "Presented Frame Stats": {"Frame Count": 41},
+        }
+
+    main = {"Layer ID": 9, "Stats Timeline": [row(n) for n in range(100, 107)]}
+    extra = {"Layer ID": 10, "Stats Timeline": [row(100)]}
+    path = tmp_path / "metal.jsonl"
+    path.write_text("\n".join(json.dumps(record, indent=2) for record in (
+        {"PID": 9, "Layers": [main, extra]},
+        {"PID": 9, "Layers": [main, extra]},
+        {"PID": 10, "Layers": [main]},
+    )))
+    frames = ALIGN["metal_windows"](ALIGN["read_records"](path), 9)
+    cycles = [ALIGN["parse_summary_timing"]({
+        "started_at": 101.1, "capture_ended_at": 101.5, "preprocess_ended_at": 102.0,
+        "ended_at": 105.1, "generation": [
+            {"started_at": 102.3, "first_output_at": 104.0, "ended_at": 105.0},
+        ],
+    })]
+    phases = ALIGN["phase_intervals"](cycles)
+    report = ALIGN["compare"](frames, cycles, phases)
+    assert report["metal_windows"] == 7
+    assert report["idle"]["windows"] == 2
+    assert report["phases"]["capture"]["touching"]["windows"] == 1
+    assert report["phases"]["preprocess"]["touching"]["windows"] == 1
+    assert report["phases"]["capture"]["fully_contained"]["windows"] == 0
+    assert report["phases"]["prefill"]["fully_contained"]["windows"] == 1
+    assert report["phases"]["decode"]["fully_contained"]["windows_above_25_ms"] == 1

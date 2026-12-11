@@ -13,8 +13,10 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TextIO, TypedDict
 
+from boxagent.core.errors import append_jsonl
 from boxagent.core.paths import SOURCE_ROOT
 from boxagent.domain.memory.visual import VisualFrame
+from boxagent.infrastructure.perception.summary_timing import parse_summary_timing
 from boxagent.infrastructure.perception.windows import WindowInfo, WindowRect
 
 logger = logging.getLogger(__name__)
@@ -214,6 +216,7 @@ class WindowSummary:
         window_allowed: Callable[[WindowInfo], bool] | None = None,
         vision_bundle: Path | None = None,
         window_for_capture: Callable[[], WindowInfo | None] | None = None,
+        timing_log_path: Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or Path.cwd())
         self.emit, self.interval = emit, interval
@@ -248,6 +251,7 @@ class WindowSummary:
         self.window_allowed = window_allowed
         self.window_for_capture = window_for_capture
         self.vision_bundle = vision_bundle
+        self.timing_log_path = timing_log_path
 
     async def stop(self) -> None:
         self.latest_frame = None
@@ -320,6 +324,8 @@ class WindowSummary:
                     request["structured_review"] = True
                 if window is not None:
                     request.update(app=window["app"], title=window.get("title", ""))
+                    if self.timing_log_path is not None:
+                        request["measure_timing"] = True
                 if self.process is None or self.process.stdin is None:
                     raise RuntimeError("本地模型进程未打开输入通道")
                 writer = self.process.stdin
@@ -417,7 +423,6 @@ class WindowSummary:
             await self._stop_model()
 
     async def observe(self) -> None:
-        from PIL import Image
         window = self._capture_window()
         if not window:
             self.latest_frame = None
@@ -440,30 +445,10 @@ class WindowSummary:
             return
         self.emit("context.reading", context_status="正在观察前台窗口…")
         captured_at = time.time()
-        # 临时图片随本轮结束删除，模型和图片均不上传云端。
-        with tempfile.TemporaryDirectory(prefix="boxagent-context-") as directory:
-            path = Path(directory) / "window.png"
-            try:
-                await self.capture(window["id"], path)
-            except (RuntimeError, TimeoutError, OSError) as exc:
-                # 窗口在列举与截图之间关闭、缩放或被系统暂时拒绝时会失败；
-                # 跳过这一轮，连续失败才视为权限或环境问题。
-                self.capture_failures += 1
-                logger.warning("window capture failed (%d/%d) app=%s: %s",
-                               self.capture_failures, MAX_CAPTURE_FAILURES,
-                               window["app"], str(exc).strip() or type(exc).__name__)
-                if self.capture_failures >= MAX_CAPTURE_FAILURES:
-                    raise
-                self.emit("context.waiting", context_text="",
-                          context_status="前台窗口暂时无法截图，稍后重试")
-                return
-            self.capture_failures = 0
-            with Image.open(path) as source:
-                image = source.convert("RGB")
-                image.thumbnail((self.max_size, self.max_size))
-                image.save(path)
-            image_bytes = path.read_bytes()
-            result = await self._infer(path, window=window)
+        observed = await self._observe_image(window)
+        if observed is None:
+            return
+        image_bytes, result = observed
         # 推理期间切换窗口时丢弃过时结果，避免把旧内容当作当前上下文。
         if self._capture_window() != window or (
                 self.window_allowed is not None and not self.window_allowed(window)):
@@ -482,3 +467,55 @@ class WindowSummary:
         self.emit("context.updated", context_status="", context_text=text,
                   context_app=window["app"], context_window_id=window["id"],
                   context_at=captured_at)
+
+    async def _observe_image(
+        self, window: WindowInfo,
+    ) -> tuple[bytes, dict[str, object]] | None:
+        from PIL import Image
+
+        # 临时图片随本轮结束删除，模型和图片均不上传云端。
+        with tempfile.TemporaryDirectory(prefix="boxagent-context-") as directory:
+            path = Path(directory) / "window.png"
+            started_at = time.time()
+            capture_ended_at = started_at
+            preprocess_ended_at: float | None = None
+            generation: object = None
+            try:
+                try:
+                    try:
+                        await self.capture(window["id"], path)
+                    finally:
+                        capture_ended_at = time.time()
+                except (RuntimeError, TimeoutError, OSError) as exc:
+                    # 窗口关闭、缩放或暂时拒绝截图时跳过这一轮，连续失败才报错。
+                    self.capture_failures += 1
+                    logger.warning("window capture failed (%d/%d) app=%s: %s",
+                                   self.capture_failures, MAX_CAPTURE_FAILURES,
+                                   window["app"], str(exc).strip() or type(exc).__name__)
+                    if self.capture_failures >= MAX_CAPTURE_FAILURES:
+                        raise
+                    self.emit("context.waiting", context_text="",
+                              context_status="前台窗口暂时无法截图，稍后重试")
+                    return None
+                self.capture_failures = 0
+                with Image.open(path) as source:
+                    image = source.convert("RGB")
+                    image.thumbnail((self.max_size, self.max_size))
+                    image.save(path)
+                image_bytes = path.read_bytes()
+                preprocess_ended_at = time.time()
+                result = await self._infer(path, window=window)
+                generation = result.pop("generation_timing", None)
+                return image_bytes, result
+            finally:
+                if self.timing_log_path is not None:
+                    timing = parse_summary_timing({
+                        "started_at": started_at, "capture_ended_at": capture_ended_at,
+                        "preprocess_ended_at": preprocess_ended_at, "ended_at": time.time(),
+                        "generation": generation,
+                    })
+                    if timing is not None:
+                        try:
+                            append_jsonl(self.timing_log_path, timing)
+                        except OSError:
+                            logger.warning("could not write screen summary timing")

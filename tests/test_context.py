@@ -22,12 +22,78 @@ from boxagent.infrastructure.perception.qwen_mlx import (
     foreground_game,
     lol_capture_window,
 )
+from boxagent.infrastructure.perception.summary_timing import GenerationSpan
 
 VISION_WORKER = "boxagent.infrastructure.perception.window_summary_worker"
 CPU_DRAFT_MODULE = "boxagent.infrastructure.perception.wuwa_cpu_draft"
 
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):
+    def test_phase_timer_preserves_eos_and_records_the_first_token_only(self) -> None:
+        timed_generate = runpy.run_module(VISION_WORKER, alter_sys=True)["timed_generate"]
+        eos = Mock(side_effect=lambda token: token == 0)
+        tokenizer = SimpleNamespace(stopping_criteria=eos)
+        processor = SimpleNamespace(tokenizer=tokenizer)
+        model = SimpleNamespace(config=SimpleNamespace(eos_token_id=[0]))
+        answer = object()
+
+        def generate(
+            target: object, inputs: object, prompt: str, *,
+            stopping_criteria: Callable[[int], bool],
+        ) -> object:
+            self.assertIs(target, model)
+            self.assertIs(inputs, processor)
+            self.assertEqual(prompt, "prompt")
+            tokenizer.stopping_criteria = stopping_criteria
+            self.assertFalse(stopping_criteria(1))
+            self.assertTrue(stopping_criteria(0))
+            return answer
+
+        spans: list[GenerationSpan] = []
+        with patch("time.time", side_effect=[10.0, 11.0, 13.0]):
+            self.assertIs(timed_generate(generate, spans, model, processor, "prompt"), answer)
+        eos.reset.assert_called_once_with([0])
+        self.assertIs(tokenizer.stopping_criteria, eos)
+        self.assertEqual(spans, [{"started_at": 10.0, "first_output_at": 11.0, "ended_at": 13.0}])
+
+    async def test_observation_timing_log_contains_only_time_boundaries(self) -> None:
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "summary-timing.jsonl"
+            observer = WindowSummary(
+                lambda *_args, **_kwargs: None, timing_log_path=log,
+                window_for_capture=lambda: {"app": "Test window", "id": 1, "title": "private"},
+            )
+
+            async def capture(window_id: int, path: Path) -> None:
+                Image.new("RGB", (8, 8)).save(path)
+
+            async def reply(timeout: float) -> dict[str, object]:
+                started_at = time.time()
+                return {
+                    "summary": "测试文字。",
+                    "generation_timing": [{
+                        "started_at": started_at, "first_output_at": time.time(),
+                        "ended_at": time.time(), "content": "private",
+                    }],
+                }
+
+            write = Mock()
+            observer.process = SimpleNamespace(
+                returncode=None, stdin=SimpleNamespace(write=write, drain=AsyncMock()),
+            )
+            observer.capture, observer.reply = capture, reply
+            await observer.observe()
+            assert json.loads(write.call_args.args[0])["measure_timing"] is True
+            record = json.loads(log.read_text())
+            span, = record["generation"]
+            assert record["started_at"] <= record["capture_ended_at"]
+            assert record["capture_ended_at"] <= record["preprocess_ended_at"]
+            assert record["preprocess_ended_at"] <= span["started_at"] <= span["first_output_at"]
+            assert span["first_output_at"] <= span["ended_at"] <= record["ended_at"]
+            assert "private" not in log.read_text()
+            assert observer.latest_frame is not None
+            assert observer.latest_frame.caption == "测试文字。"
+
     async def test_worker_launch_forwards_the_optional_vision_bundle(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

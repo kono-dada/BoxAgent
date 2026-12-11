@@ -27,6 +27,41 @@ uv run --locked python scripts/experiments/capture_game_performance.py screen-su
 | 角色渲染与合成 | 保持屏幕总结关闭，先合上长期记忆图与控制台，记录 3D 角色是否可见。如果有副屏，再对照角色在游戏同屏与移到副屏时的情况，并注明所用显示配置。 |
 | 陪玩及语音 | LoL 开关会同时影响对局读取、游戏位置轮询及同屏角色隐藏。先保持它固定。如果后续要排除语音影响，可以只用游戏侧边栏关闭麦克风或播报中的一项。 |
 
+### 4K 训练模式的悬浮层对照
+
+固定同一场景、窗口模式、FPS 上限、显示拓扑和屏幕总结设置。BoxAgent 各组保持 Riot 数据读取和语音状态一致，关闭聊天、任务和记忆图页面，采样期间不触发语音或字幕。除仅 LoL 基线外，每组仅改变表中窗口状态，稳定后各采 120–180 秒，交换顺序复测。
+
+| 组别 | 游戏悬浮球 | 同屏透明舞台 |
+| --- | --- | --- |
+| 仅 LoL 基线 | BoxAgent 已退出 | BoxAgent 已退出 |
+| 当前同屏陪玩 | 显示 | 窗口仍在，`hiddenForGame` 隐藏角色内容 |
+| 仅隐藏悬浮球 | 隐藏 `gameDock` | 沿用当前状态 |
+| 同时隐藏悬浮球和舞台 | 隐藏 `gameDock` | 实验入口调用 `pet.stage.hide()` |
+
+用 WindowServer 窗口列表确认 `gameDock` 和 `pet.stage` 的可见性。记录 WindowServer CPU 中位数和 P95（以单逻辑核为 100%）、4K LoL 的呈现 FPS、最长帧间隔，以及包含 >25 ms 间隔的秒级窗口占比。有逐帧时间序列时再统计 P95/P99。分别算出隐藏悬浮球和追加隐藏舞台的差值；此前 45 秒的 WindowServer 52% 是现场观测值。实验只针对角色与游戏同屏的透明舞台。
+
+## 把总结的四个阶段叠到帧时间图
+
+用当前代码启动 BoxAgent，打开 LoL 陪玩和屏幕总结。在 LoL 实际进入训练对局后，从仓库根目录运行：
+
+```bash
+lol_pid="$(pgrep -x LeagueofLegends)"
+capture_dir="$(mktemp -d .runtime/checks/lol-vision-XXXXXX)"
+/usr/bin/metalperftrace listen --pid "$lol_pid" --json > "$capture_dir/metal.jsonl"
+```
+
+保持同一场景和画质，采几分钟后按 Ctrl+C 停止。在同一终端运行：
+
+```bash
+uv run --locked --with matplotlib python scripts/experiments/align_lol_vision.py \
+  "$HOME/Library/Application Support/BoxAgent/logs/screen-summary-timing.jsonl" \
+  "$capture_dir/metal.jsonl" --pid "$lol_pid" --out "$capture_dir" --plot
+```
+
+时间戳使用 Unix 秒。BoxAgent 每轮只写一条诊断记录，内容为时间边界。四段依次覆盖抓屏、Pillow 预处理、MLX 生成入口到第一个 token、其余解码。生成前的排队、Worker 冷启动和额外准备留作间隔；没有收到首 token 的尝试也不会被强行拆段。生成阶段是墙钟时间，包含 Worker 侧读图、输入准备与收尾，不能当作 Metal 核函数时间。
+
+`vision-phase-comparison.json` 同时列出相交窗口和完全落入某阶段的窗口。一个约一秒的 Metal 窗口可以相交多个阶段；判断耗时短于采样间隔的抓屏或预处理，需要更细的 Metal System Trace。无对局 PID 或缺少新打点时脚本会报错。使用自定义数据目录时，给脚本传对应的日志路径。
+
 ## 如何看结果
 
 - `timeline.jsonl` 以约一秒的间隔记录 BoxAgent 进程、游戏进程和 WindowServer 的 CPU 与 RSS，以及全系统 GPU 读数、内存压力级别、压缩页、换页和新日志条数。CPU 以两次累计进程 CPU 时间的差计算，100% 约为一个满载逻辑核。

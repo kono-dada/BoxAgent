@@ -597,6 +597,10 @@ def create_application(
         log_path=app_settings.log_dir / "context-worker.log",
         vision_bundle=app_settings.vision_bundle if sys.platform == "darwin" else None,
         window_for_capture=lambda: screen_capture_window(application.state),
+        timing_log_path=(
+            app_settings.log_dir / "screen-summary-timing.jsonl"
+            if sys.platform == "darwin" else None
+        ),
     )
     from boxagent.bootstrap.memory import configure_visual_memory
 

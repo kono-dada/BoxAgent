@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import json
 import sys
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
@@ -14,6 +15,8 @@ from functools import lru_cache, partial
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+
+from .summary_timing import GenerationSpan
 
 if TYPE_CHECKING:
     from .vision_decode import MetalDraft
@@ -121,14 +124,43 @@ def generate_review_opening(
         tokenizer.stopping_criteria = previous
 
 
+def timed_generate(
+    generate: Callable[..., Any], spans: list[GenerationSpan],
+    model: Any, processor: Any, prompt: str, **options: Any,
+) -> Any:
+    """Use the first token observed by mlx-vlm's stopping hook as the split."""
+    tokenizer = processor.tokenizer
+    previous = tokenizer.stopping_criteria
+    previous.reset(model.config.eos_token_id)
+    started_at = time.time()
+    first_output_at: float | None = None
+
+    def stop(token: int) -> bool:
+        nonlocal first_output_at
+        if first_output_at is None:
+            first_output_at = time.time()
+        return bool(previous(token))
+
+    try:
+        return generate(model, processor, prompt, stopping_criteria=stop, **options)
+    finally:
+        spans.append({
+            "started_at": started_at, "first_output_at": first_output_at, "ended_at": time.time(),
+        })
+        tokenizer.stopping_criteria = previous
+
+
 def summarize_image(
     model: Any, processor: Any, config: dict[str, Any], image: str | Path, *,
     options: dict[str, Any] | None = None, question: str = "", analysis_prompt: str = "",
     cpu_draft: WuwaCpuDraft | None = None, metal_draft: MetalDraft | None = None, prefix: str = "",
     checkpoint: ReviewCheckpoint | None = None, review_image: ImageFeatures | None = None,
+    timing: list[GenerationSpan] | None = None,
 ) -> Any:
     """产品与离线验收共用提示词及解码配置。"""
     generate = import_module("mlx_vlm.generate.dispatch").generate
+    if timing is not None:
+        generate = partial(timed_generate, generate, timing)
     apply_chat_template = import_module("mlx_vlm.prompt_utils").apply_chat_template
 
     prompt: Any = apply_chat_template(
@@ -467,6 +499,7 @@ def main() -> None:
 def summarize_request(
     request: dict[str, Any], model: Any, processor: Any, config: dict[str, Any],
     draft: WuwaCpuDraft | None, metal_draft: MetalDraft | None,
+    *, timing: list[GenerationSpan] | None = None,
 ) -> str:
     analysis_prompt = str(request.get("analysis_prompt") or "")
     cap = generation_limit(request, 160 if analysis_prompt else SUMMARY_MAX_TOKENS)
@@ -490,6 +523,8 @@ def summarize_request(
         options=options, cpu_draft=draft, metal_draft=metal_draft, checkpoint=checkpoint,
         review_image=ImageFeatures() if structured else None,
     )
+    if timing is not None:
+        decode = partial(decode, timing=timing)
     answer = str(decode().text).strip()
     if structured:
         complete = complete_review(answer)
@@ -517,12 +552,23 @@ def serve_mlx(
     for line in sys.stdin:
         try:
             request = json.loads(line)
+            timing: list[GenerationSpan] | None = (
+                [] if request.get("measure_timing") is True and not (
+                    request.get("question") or request.get("analysis_prompt")
+                    or request.get("structured_review")
+                ) else None
+            )
             with contextlib.redirect_stdout(sys.stderr):
                 if draft_startup is not None and draft_startup.done():
                     draft = draft_startup.result()
                     draft_startup = None
-                answer = summarize_request(request, model, processor, config, draft, metal_draft)
-            print(json.dumps({"summary": answer}, ensure_ascii=False), flush=True)
+                answer = summarize_request(
+                    request, model, processor, config, draft, metal_draft, timing=timing,
+                )
+            response: dict[str, object] = {"summary": answer}
+            if timing is not None:
+                response["generation_timing"] = timing
+            print(json.dumps(response, ensure_ascii=False), flush=True)
         except Exception as exc:
             print(json.dumps({"error": str(exc)}, ensure_ascii=False), flush=True)
 
