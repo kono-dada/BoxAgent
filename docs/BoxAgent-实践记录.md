@@ -3195,6 +3195,22 @@ Ruff、严格 mypy 和项目 Pyright 门禁通过。定向 Pyright 检查窗口�
 
 本机按原入口重启，保留 127%。恢复到 Dell 屏的 1920×1080 逻辑全屏舞台，人物窗口从普通桌宠约 215 点高恢复到 1063 点。Engine 就绪，核对了真实 3840×2160 屏幕截图。面板构建、209 项面板测试及 `check_electron_ui.py` 通过，普通桌宠三种姿态与原 RGBA 基线一致。
 
+### 2026-12-07 · 语音停音乐的任务漏派
+
+两轮停音乐的转写正确，百炼首次意图判断分别给出 0.99991 和 0.99982 的操作概率。实时语音仅承诺执行，未调用 `run_task`，补派判断又低于 0.8。补充实时语音对音乐操作的调用要求，明确补派模型区分「这就帮你停了」的开工承诺、「已经停了」的结果陈述，以及停止音乐与结束当前语音的动作对象。 [语音调用指令](../src/boxagent/infrastructure/runtimes/qwen/realtime.py) · [补派判断](../src/boxagent/infrastructure/memory/intent_worker.py)
+
+用百炼 `decision-model` 前后各回放同五个合成样例。两条明确停歌请求的补派概率由 0.5606、0.3589 升至均超过 0.9999。询问进度、声称已完成、请求关闭本轮语音三条仍低于 0.8。Dev 已热重载，实际麦克风到任务创建及音乐停止仍待实机验证。
+
+Ruff、严格 mypy、使用项目解释器的 Pyright 1.1.414 均无诊断。离线全量 pytest 903 项通过、45 项跳过、157 个子测试通过。
+
+### 2026-12-07 · 陪玩开关误入桌面补派
+
+LoL 被转写成「乱入」时未命中本地开关。实时语音识别出陪玩语义并承诺开关，漏调内部工具，随后被桌面补派模型转成 `run_task`。同一会话下一次正确触发了 `set_game_companion_mode`。只补充桌面复核的排除条件，使 BoxAgent 自身陪玩开关由内部工具处理。 [补派模型指令](../src/boxagent/infrastructure/memory/intent_worker.py)
+
+在百炼 `decision-model` 回放中，错转写样例的补派概率由 0.9956 降至 0.0018，清晰陪玩请求由 0.9998 降至 0.0121。练习模式和停音乐仍可补派，结束当前语音仍不补派，五个样例均符合预期。实际语音调用待复测。当时桌面控制报错来自 Computer Use 的内部 App Server 在返回认证状态前退出，外层 App Server 已正常启动并列出十个工具。
+
+Ruff、严格 mypy、使用项目解释器的 Pyright 1.1.414 均无诊断。离线全量 pytest 903 项通过、45 项跳过、157 个子测试通过。
+
 ### 2026-12-07 · macOS 独立桌面操作服务启动与就绪检查
 
 在 LoL 和音乐任务中，外层 App Server 已完成握手，原生 Computer Use 在首次读取应用时返回内部 App Server 提前退出。桌面任务现在用 LaunchServices 在后台启动已安装的 Codex Computer Use.app，并给服务和 MCP 客户端传入本次选定的 Codex CLI 目录及原生配置目录。动态桌面工具在每个任务首次操作前读取应用列表，遇到启动错误或预检超时会限次重试读取。点击和输入保持单次派发。[独立服务](../src/boxagent/infrastructure/runtimes/codex/computer_use.py) · [就绪检查](../src/boxagent/infrastructure/runtimes/codex/app_server.py) · [故障回归](../tests/test_computer_use_configuration.py)
