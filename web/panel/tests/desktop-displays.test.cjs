@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { EventEmitter } = require('node:events');
 const { targetDisplay, petAnchor, petPlacement, displayBubbleFrame } = require('../desktop/displays.cjs');
-const { bubbleFrame, trayPopoverFrame } = require('../desktop/layout.cjs');
+const { bubbleFrame, framesOverlap, trayPopoverFrame } = require('../desktop/layout.cjs');
 const sourceFile = path.join(__dirname, '../desktop/host.cjs');
 const localRequire = createRequire(sourceFile);
 
@@ -24,15 +24,27 @@ test('desktop chat follows the shoulder and adapts near the screen edge', () => 
   const avatar = { x: 815, y: 130, width: 451, height: 540 };
   const shoulder = { left: 1036, right: 1176, y: 290 };
   const chat = bubbleFrame(avatar, area, null, 228, shoulder);
-  assert.deepEqual(chat, { x: 618, y: 262, width: 414, height: 262 });
+  assert.deepEqual(chat, { x: 397, y: 262, width: 414, height: 262 });
   assert.equal(bubbleFrame(avatar, area, null, 300, shoulder).y, chat.y);
   const nearLeft = { left: 106, right: 226, y: 290 };
-  assert.equal(bubbleFrame({ ...avatar, x: 25 }, area, null, 300, nearLeft).x, 230);
+  assert.equal(bubbleFrame({ ...avatar, x: 25 }, area, null, 300, nearLeft).x, 480);
   const narrow = { ...area, width: 480 };
   const inMiddle = { x: 160, y: 400, width: 160, height: 300 };
   const stacked = bubbleFrame(inMiddle, narrow, null, 300, { left: 180, right: 300, y: 470 });
   assert(stacked.y + stacked.height < inMiddle.y);
   inside(stacked, narrow);
+});
+
+test('desktop chat stays clear of the avatar when a saved offset points into it', () => {
+  const area = { x: 0, y: 33, width: 1470, height: 861 };
+  const avatar = { x: 1182, y: 533, width: 160, height: 168 };
+  const shoulder = { left: 1230, right: 1294, y: 580 };
+  for (const offset of [null, { x: 200, y: 0 }]) {
+    const chat = bubbleFrame(avatar, area, offset, 300, shoulder);
+    inside(chat, area);
+    assert.equal(chat.width, 414);
+    assert(!framesOverlap(chat, avatar));
+  }
 });
 async function fixture(t, { preference, position, initialScale = 1, engineOnline = true,
   displays = [display(1, 0, 0, 1440, 900, 2), display(2, -480, -200, 480, 1920)] } = {}) {
@@ -1119,6 +1131,42 @@ test('chat and task display never cover the companion after growth, scaling or d
     screen.emit('display-metrics-changed');
     separated();
     assert.equal(host.snapshot.scale, 6, 'Screen fitting must not overwrite the saved scale');
+  }
+});
+
+test('opening tasks on a narrow desktop display keeps the safe chat position', async t => {
+  const secondary = display(2, -520, 0, 520, 810);
+  const { host } = await fixture(t, { displays: [display(1, 0, 0, 1440, 900), secondary] });
+  host.setPetDisplay('2');
+  const avatar = { x: -465, y: 398, width: 360, height: 352 };
+  const chat = { x: -492, y: 41, width: 414, height: 345 };
+  host.geometry.setBounds(host.current.window, avatar);
+  host.geometry.setBounds(host.bubble, chat);
+  host.showTasks();
+  const tasks = host.tasks.getBounds();
+  assert.deepEqual(host.bubble.getBounds(), chat);
+  assert(!framesOverlap(tasks, avatar));
+  assert(!framesOverlap(tasks, chat));
+  inside(tasks, secondary.workArea);
+});
+
+test('showing the native chat panel retains its calculated frame on the secondary display', async t => {
+  const secondary = display(2, -1920, 0, 1920, 720);
+  const { host } = await fixture(t, { displays: [display(1, 0, 0, 1440, 900), secondary] });
+  await reportCrop(host);
+  host.setPetDisplay('2');
+  const showInactive = host.bubble.showInactive.bind(host.bubble);
+  host.bubble.showInactive = () => {
+    showInactive();
+    host.bubble.setBounds({ x: 75, y: 140 });
+  };
+  for (const profile of ['desktop', 'hardware']) {
+    host.hideBubble();
+    host.setDisplayProfile(profile);
+    host.showBubble();
+    const chat = host.bubble.getBounds();
+    inside(chat, secondary.workArea);
+    assert(!framesOverlap(chat, host.current.window.getBounds()));
   }
 });
 

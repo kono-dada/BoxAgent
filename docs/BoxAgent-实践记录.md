@@ -3293,3 +3293,9 @@ Ruff、strict mypy（259 个文件）、项目解释器下的 Pyright 1.1.414 �
 ### 2026-12-11 · CI 检出 VRM 动作资源
 
 PR #24 的 Ubuntu 面板任务通过面板测试后，4 个 VRM 导入用例读到 Git LFS 指针，提前报出资源缺失。面板任务现在通过 checkout 下载 LFS 内容，以便用仓库的共享动作包验证导入。[CI 配置](../.github/workflows/verify.yml) · [导入测试](../web/vrm/tests/import.test.js)。本地在 Node 22 下执行 `make check-vrm`，构建成功，45 项测试通过。
+
+### 2026-12-11 · 保留桌宠聊天小窗避让和任务面板停靠
+
+旧工作树里有一组桌面布局修复。放大桌宠时，聊天小窗会压到角色，窄屏上打开任务面板也可能挤动聊天小窗。将这组修复移到当前主线基线后，聊天小窗按角色的可见边框避让并沿用肩部高度，任务面板优先寻找空位，让聊天小窗留在原位。macOS 显示窗口后恢复计算出的坐标，自动选屏时按角色所在屏幕定位。[布局](../web/panel/desktop/layout.cjs) · [桌面宿主](../web/panel/desktop/host.cjs)
+
+Node 22 下，面板 213 项测试通过，面板和 VRM 构建通过。隔离 Electron 主屏冒烟使用 341% 的 Zome 角色，验证聊天小窗与角色边框相隔 4 点，标题仍与肩部对齐。副屏位置恢复和窄屏任务面板避让由模拟测试覆盖，外接屏仍待实机复测。[布局回归](../web/panel/tests/desktop-displays.test.cjs) · [主屏冒烟](../web/panel/tests/desktop-smoke.cjs)
