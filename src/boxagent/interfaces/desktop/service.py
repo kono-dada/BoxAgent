@@ -32,7 +32,7 @@ class PreparedAvatar(TypedDict):
 class DesktopService:
     def __init__(self, *, backend: Backend, catalog: PetCatalog, data_dir: Path,
                  log_dir: Path, soul_file: Path, directory: Path,
-                 foreground_game: Callable[[], dict[str, object]] = dict) -> None:
+                 foreground_game: Callable[[int | None], dict[str, object]] | None = None) -> None:
         self.backend = backend
         self.catalog = catalog
         self.data_dir = data_dir
@@ -77,7 +77,10 @@ class DesktopService:
             if method == "desktop_snapshot":
                 return self.snapshot()
             if method == "desktop_foreground_game":
-                return self.foreground_game()
+                if self.foreground_game is None:
+                    return {}
+                pid = params.get("dock_owner_pid")
+                return self.foreground_game(pid if type(pid) is int and pid > 0 else None)
             if method == "desktop_avatars":
                 paths = list(self.catalog.vrm_manifests())
                 if self.directory / "pet.json" not in paths:

@@ -113,6 +113,8 @@ class DesktopHost {
     this.displayProfile = 'desktop';
     this.stageBackground = 'purple';
     this.legacyDisplayPreference = false;
+    this.gameDockMisses = 0;
+    this.gameDockRebuilt = false;
     try {
       const saved = decodeDisplayPreference(JSON.parse(fs.readFileSync(path.join(data, 'display.json'), 'utf8')));
       this.displayTarget = saved.target;
@@ -1222,6 +1224,8 @@ class DesktopHost {
     this.gameDockOpen = false;
     this.gameDisplay = undefined;
     this.gameShieldOffset = undefined;
+    this.gameDockMisses = 0;
+    this.gameDockRebuilt = false;
     this.updateGameDock();
     if (tracked) {
       this.gameDisplayTimer = setInterval(() => void this.refreshGameDisplay(), 900);
@@ -1236,7 +1240,8 @@ class DesktopHost {
     if (!game || !tracking || this.checkingGame || this.closed) return;
     this.checkingGame = true;
     try {
-      const observed = await this.service.request('desktop_foreground_game');
+      const observed = await this.service.request('desktop_foreground_game',
+        game === 'lol' && this.gameShieldOffset && this.gameDock ? { dock_owner_pid: process.pid } : {});
       if (this.closed || tracking !== this.gameDisplayTimer) return;
       let display;
       if (observed?.game === game) {
@@ -1248,6 +1253,18 @@ class DesktopHost {
       this.gameShieldOffset = display && game === 'lol' && process.platform === 'darwin'
         && Number.isInteger(observed.shield_offset) && observed.shield_offset > 1 ? observed.shield_offset : undefined;
       this.gameDisplay = display;
+      // A panel can remain visible to Electron after macOS drops it from the game Space.
+      if (this.gameShieldOffset && observed?.dock_onscreen === false) {
+        this.gameDockMisses = Math.min(2, this.gameDockMisses + 1);
+        if (this.gameDockMisses === 2 && !this.gameDockRebuilt && this.gameDock && !this.gameDock.isDestroyed()) {
+          this.gameDockRebuilt = true;
+          this.gameDock.destroy();
+          this.gameDock = undefined;
+        }
+      } else {
+        this.gameDockMisses = 0;
+        this.gameDockRebuilt = false;
+      }
       this.updateGameDock();
     } catch (error) {
       if (!this.closed && tracking === this.gameDisplayTimer && this.gameDisplay) {
@@ -1263,6 +1280,7 @@ class DesktopHost {
     const display = this.gameDisplay;
     if (display && !this.closed) {
       if (!this.gameDock || this.gameDock.isDestroyed()) {
+        this.appliedGameShieldOffset = undefined;
         this.gameDock = this.createWindow({ width: 28, height: 48, focusable: false,
           acceptFirstMouse: true, title: 'BoxAgent · 陪玩' }, 'game-dock');
         this.gameDock.webContents.on('did-finish-load', () => this.sendDesktop());

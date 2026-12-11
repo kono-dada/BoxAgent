@@ -90,7 +90,7 @@ async function fixture(t, { preference, position, initialScale = 1, engineOnline
   const popupCalls = [];
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(sourceFile, 'utf8'), { module, __dirname: path.dirname(sourceFile), console,
-    process: { platform: 'darwin' },
+    process: { platform: 'darwin', pid: 123 },
     setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
     require(name) { return name === 'electron' ? { BrowserWindow: FakeWindow, screen, Tray,
       nativeImage: { createFromPath: () => ({ setTemplateImage() {} }) },
@@ -149,6 +149,41 @@ test('only the game dock rises above the active LoL fullscreen layer', async t =
   assert.deepEqual(host.gameDock.topLevel, [true, 'floating', 2]);
   host.stateChanged({ lol_companion_status: 'waiting' }, { type: 'lol.companion' });
   assert.equal(host.gameDisplayTimer, undefined);
+});
+
+test('the fullscreen LoL dock is recreated once when it disappears from WindowServer', async t => {
+  const { host } = await fixture(t);
+  const request = host.service.request;
+  const observed = {
+    game: 'lol', bounds: { x: 0, y: 0, width: 1440, height: 900 }, shield_offset: 2147482629,
+  };
+  const probes = [];
+  host.service.request = (method, params) => {
+    if (method !== 'desktop_foreground_game') return request(method, params);
+    probes.push(params);
+    return Promise.resolve(observed);
+  };
+  host.stateChanged({ lol_companion_enabled: true, lol_companion_status: 'active' },
+    { type: 'lol.companion' });
+  await new Promise(resolve => setImmediate(resolve));
+  const stale = host.gameDock;
+  assert(stale.isVisible());
+  observed.dock_onscreen = false;
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, stale);
+  assert.equal(probes.at(-1).dock_owner_pid, 123);
+  await host.refreshGameDisplay();
+  const replacement = host.gameDock;
+  assert(stale.isDestroyed());
+  assert(replacement.isVisible());
+  assert.deepEqual(replacement.topLevel, [true, 'screen-saver', 2147482629]);
+  assert.deepEqual(host.bubble.topLevel, [true, 'floating', 2]);
+  await host.refreshGameDisplay();
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, replacement);
+  observed.dock_onscreen = true;
+  await host.refreshGameDisplay();
+  assert.equal(host.gameDock, replacement);
 });
 
 test('stationary pointer and audio levels do not repeatedly resend avatar state', async t => {

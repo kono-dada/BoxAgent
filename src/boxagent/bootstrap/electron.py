@@ -51,5 +51,5 @@ def create_electron_services(
         log_dir=settings.log_dir,
         soul_file=settings.soul_file,
         directory=directory,
-        foreground_game=lambda: dict(foreground_game() or {}),
+        foreground_game=lambda dock_pid: dict(foreground_game(dock_pid) or {}),
     )

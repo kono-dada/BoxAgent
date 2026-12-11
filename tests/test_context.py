@@ -356,7 +356,31 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 foreground_game(), {"game": "lol", "bounds": rect, "shield_offset": 2147482629}
             )
-            window.assert_called_once_with(42, "League Of Legends", bundle(), {0, 2147483628})
+            window.assert_called_once_with(
+                42, "League Of Legends", bundle(), {0, 2147483628}, windows=None,
+            )
+            with patch(
+                "boxagent.infrastructure.perception.qwen_mlx._mac_onscreen_windows",
+                return_value=[
+                    {"kCGWindowOwnerPID": 123, "kCGWindowLayer": 3},
+                    {"kCGWindowOwnerPID": 456, "kCGWindowLayer": 2147483629},
+                ],
+            ) as onscreen:
+                self.assertEqual(foreground_game(123), {
+                    "game": "lol", "bounds": rect, "shield_offset": 2147482629,
+                    "dock_onscreen": False,
+                })
+                window.assert_called_with(
+                    42, "League Of Legends", bundle(), {0, 2147483628},
+                    windows=onscreen.return_value,
+                )
+                onscreen.return_value.append({
+                    "kCGWindowOwnerPID": 123, "kCGWindowLayer": 2147483629,
+                })
+                self.assertEqual(foreground_game(123), {
+                    "game": "lol", "bounds": rect, "shield_offset": 2147482629,
+                    "dock_onscreen": True,
+                })
             bundle.return_value = "com.riotgames.LeagueofLegends.LeagueClientUx"
             window.return_value = None
             self.assertIsNone(foreground_game())
@@ -394,7 +418,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
             patch("boxagent.infrastructure.perception.qwen_mlx.sys.platform", "darwin"),
             patch(
                 "boxagent.infrastructure.perception.qwen_mlx._mac_window",
-                side_effect=lambda pid, *_args: game_window if pid == 42 else None,
+                side_effect=lambda pid, *_args, **_kwargs: game_window if pid == 42 else None,
             ) as select_window,
         ):
             self.assertEqual(lol_capture_window(), game_window)
@@ -402,7 +426,7 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
                 foreground_game(), {"game": "lol", "bounds": rect, "shield_offset": 2147482629}
             )
             select_window.assert_called_with(42, "League Of Legends", game.bundleIdentifier(),
-                                             {shield_level})
+                                             {shield_level}, windows=None)
             screen.origin.x = 50
             self.assertIsNone(lol_capture_window())
             self.assertIsNone(foreground_game())

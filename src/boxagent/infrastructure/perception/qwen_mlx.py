@@ -8,7 +8,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TextIO, TypedDict
@@ -71,20 +71,31 @@ def focused_window(
     return window
 
 
-def _mac_window(pid: int, app: str, bundle_id: str, layers: set[int]) -> WindowInfo | None:
+def _mac_onscreen_windows() -> Sequence[Mapping[str, object]]:
     import Quartz as Q
-    windows = Q.CGWindowListCopyWindowInfo(
+
+    return Q.CGWindowListCopyWindowInfo(
         Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
-        Q.kCGNullWindowID)
-    for window in windows or ():
+        Q.kCGNullWindowID,
+    ) or ()
+
+
+def _mac_window(
+    pid: int, app: str, bundle_id: str, layers: set[int], *,
+    windows: Sequence[Mapping[str, object]] | None = None,
+) -> WindowInfo | None:
+    for window in _mac_onscreen_windows() if windows is None else windows:
+        layer = window.get("kCGWindowLayer")
+        number = window.get("kCGWindowNumber")
+        alpha = window.get("kCGWindowAlpha", 1)
         bounds = window.get("kCGWindowBounds")
         if (window.get("kCGWindowOwnerPID") == pid
-                and window.get("kCGWindowLayer") in layers
-                and window.get("kCGWindowAlpha", 1) > 0
-                and bounds is not None
+                and isinstance(layer, int) and layer in layers
+                and isinstance(number, int)
+                and isinstance(alpha, (int, float)) and alpha > 0
+                and isinstance(bounds, dict)
                 and bounds.get("Width", 0) > 80 and bounds.get("Height", 0) > 80):
-            return {"id": int(window["kCGWindowNumber"]), "app": app, "bundle_id": bundle_id,
-                    "layer": int(window["kCGWindowLayer"]),
+            return {"id": number, "app": app, "bundle_id": bundle_id, "layer": layer,
                     "bounds": {"x": round(bounds["X"]), "y": round(bounds["Y"]),
                                "width": round(bounds["Width"]), "height": round(bounds["Height"])}}
     return None
@@ -94,12 +105,13 @@ class ForegroundGame(TypedDict):
     game: Literal["lol", "wuwa"]
     bounds: WindowRect | None
     shield_offset: NotRequired[int]
+    dock_onscreen: NotRequired[bool]
 
 
 _LOL_BUNDLE_ID = "com.riotgames.LeagueofLegends.GameClient"
 
 
-def _mac_lol_window() -> WindowInfo | None:
+def _mac_lol_window(windows: Sequence[Mapping[str, object]] | None = None) -> WindowInfo | None:
     import AppKit as AK
     import Quartz as Q
 
@@ -110,6 +122,7 @@ def _mac_lol_window() -> WindowInfo | None:
         window = _mac_window(
             front.processIdentifier(), str(front.localizedName()),
             str(front.bundleIdentifier()), {0, shield},
+            windows=windows,
         )
         if window is not None:
             return window
@@ -132,6 +145,7 @@ def _mac_lol_window() -> WindowInfo | None:
     for app in AK.NSRunningApplication.runningApplicationsWithBundleIdentifier_(_LOL_BUNDLE_ID):
         window = _mac_window(
             app.processIdentifier(), str(app.localizedName()), _LOL_BUNDLE_ID, {shield},
+            windows=windows,
         )
         if (
             window is not None
@@ -154,13 +168,14 @@ def lol_capture_window() -> WindowInfo | None:
     return None
 
 
-def foreground_game() -> ForegroundGame | None:
+def foreground_game(dock_owner_pid: int | None = None) -> ForegroundGame | None:
     if sys.platform not in {"darwin", "win32"}:
         return None
     if sys.platform == "darwin":
         import Quartz as Q
 
-        window = _mac_lol_window()
+        windows = _mac_onscreen_windows() if dock_owner_pid is not None else None
+        window = _mac_lol_window(windows)
         if window is not None:
             result: ForegroundGame = {"game": "lol", "bounds": window.get("bounds")}
             shield = Q.CGShieldingWindowLevel()
@@ -168,6 +183,12 @@ def foreground_game() -> ForegroundGame | None:
                 result["shield_offset"] = (
                     shield + 1 - Q.CGWindowLevelForKey(Q.kCGScreenSaverWindowLevelKey)
                 )
+                if windows is not None:
+                    result["dock_onscreen"] = any(
+                        item.get("kCGWindowOwnerPID") == dock_owner_pid
+                        and item.get("kCGWindowLayer") == shield + 1
+                        for item in windows
+                    )
             return result
     window = focused_window(allow_fullscreen=False)
     if window is None:
