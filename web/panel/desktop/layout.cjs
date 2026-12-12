@@ -47,9 +47,44 @@ const DESKTOP_CHAT_SIZE = {
   height: Math.round(300 * DESKTOP_CHAT_SCALE),
 };
 
+function framesOverlap(a, b) {
+  return a.x < b.x + b.width && b.x < a.x + a.width &&
+    a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+// Each rectangle is a clear strip above, below, or beside an occupied frame.
+function fitFrameOutside(frame, area, occupied) {
+  let spaces = [area];
+  for (const block of occupied) {
+    spaces = spaces.flatMap(space => {
+      if (!framesOverlap(space, block)) return [space];
+      const right = block.x + block.width, bottom = block.y + block.height;
+      return [
+        { ...space, width: block.x - space.x },
+        { ...space, x: right, width: space.x + space.width - right },
+        { ...space, height: block.y - space.y },
+        { ...space, y: bottom, height: space.y + space.height - bottom },
+      ].filter(({ width, height }) => width >= 1 && height >= 1);
+    });
+  }
+  let best, bestSize = 0, bestDistance = Infinity;
+  for (const space of spaces) {
+    const width = Math.min(frame.width, space.width), height = Math.min(frame.height, space.height);
+    const candidate = clampFrame({ ...frame, width, height }, space);
+    const size = width * height;
+    const distance = Math.hypot(candidate.x - frame.x, candidate.y - frame.y);
+    if (size > bestSize || (size === bestSize && distance < bestDistance)) {
+      best = candidate;
+      bestSize = size;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 function bubbleFrame(anchor, area, offset, requestedHeight = 300, shoulder) {
-  const leftEdge = (shoulder?.left ?? anchor.x) - 4;
-  const rightEdge = (shoulder?.right ?? (anchor.x + anchor.width)) + 4;
+  const leftEdge = anchor.x - 4;
+  const rightEdge = anchor.x + anchor.width + 4;
   const leftRoom = leftEdge - area.x - 8;
   const rightRoom = area.x + area.width - 8 - rightEdge;
   const sideRoom = Math.max(leftRoom, rightRoom);
@@ -69,20 +104,14 @@ function bubbleFrame(anchor, area, offset, requestedHeight = 300, shoulder) {
   const centered = (shoulder ? (shoulder.left + shoulder.right) / 2 : anchor.x + anchor.width / 2) - width / 2;
   const y = beside !== null ? (shoulder?.y ?? anchor.y + anchor.height * .26) - 28
     : stackAbove ? anchor.y - height - 12 : below;
-  return clampFrame(
-    {
-      x: (beside ?? centered) + (offset?.x || 0),
-      y: y + (offset?.y || 0),
-      width,
-      height,
-    },
-    {
-      x: area.x + 8,
-      y: area.y + 8,
-      width: area.width - 16,
-      height: area.height - 16,
-    },
-  );
+  const bounds = { x: area.x + 8, y: area.y + 8, width: area.width - 16, height: area.height - 16 };
+  const frame = clampFrame({
+    x: (beside ?? centered) + (offset?.x || 0),
+    y: y + (offset?.y || 0),
+    width,
+    height,
+  }, bounds);
+  return framesOverlap(frame, anchor) ? fitFrameOutside(frame, bounds, [anchor]) ?? frame : frame;
 }
 function presentation(state) {
   if (state.approval) return "approval";
@@ -157,6 +186,8 @@ module.exports = {
   validBounds,
   scalePetCrop,
   bubbleFrame,
+  framesOverlap,
+  fitFrameOutside,
   taskFrame,
   trayPopoverFrame,
   linkedFrames,

@@ -19,6 +19,7 @@ const {
   validBounds,
   scalePetCrop,
   bubbleFrame,
+  fitFrameOutside,
   taskFrame,
   trayPopoverFrame,
   linkedFrames,
@@ -677,9 +678,9 @@ class DesktopHost {
   get area() {
     if (this.displayTarget)
       return this.preferredDisplay().workArea;
-    return screen.getDisplayNearestPoint(
-      this.current?.origin || screen.getCursorScreenPoint(),
-    ).workArea;
+    return (avatarWindowsOpen(this.current)
+      ? screen.getDisplayMatching(this.geometry.getBounds(this.current.window))
+      : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea;
   }
   sendDesktop() {
     const value = {
@@ -1094,13 +1095,15 @@ class DesktopHost {
     return bubbleFrame(this.geometry.getBounds(this.current.window), this.area, offset, this.bubbleHeight, this.desktopShoulder());
   }
   desktopBubbleEdge() {
-    if (!this.bubbleOpen || !this.bubble || this.bubble.isDestroyed() || this.isSceneDisplay()) return;
+    if (!this.bubbleOpen || !this.bubble || this.bubble.isDestroyed() ||
+        !avatarWindowsOpen(this.current) || this.isSceneDisplay()) return;
     const shoulder = this.desktopShoulder();
     if (!shoulder) return;
     const { x, y, width } = this.geometry.getBounds(this.bubble);
+    const pet = this.geometry.getBounds(this.current.window);
     if (Math.abs(y + 28 - shoulder.y) > 10) return;
-    if (Math.abs(x + width + 4 - shoulder.left) <= 10) return 'right';
-    if (Math.abs(x - 4 - shoulder.right) <= 10) return 'left';
+    if (Math.abs(x + width + 4 - pet.x) <= 10) return 'right';
+    if (Math.abs(x - 4 - pet.x - pet.width) <= 10) return 'left';
   }
   positionBubble() {
     if (this.closed || !this.bubble || this.bubble.isDestroyed() || !avatarWindowsOpen(this.current)) return;
@@ -1130,7 +1133,10 @@ class DesktopHost {
     this.bubbleOpen = true;
     this.syncTasksVisibility();
     this.positionBubble();
+    const frame = this.geometry.getBounds(this.bubble);
     this.bubble.showInactive();
+    // AppKit can adjust a hidden panel's position as it enters the active Space.
+    if (process.platform === 'darwin') this.geometry.setBounds(this.bubble, frame);
     this.clearCaption();
     if (this.current) this.sendPet(this.current);
     this.scheduleChatClose(true);
@@ -1375,15 +1381,19 @@ class DesktopHost {
     this.placeCompanionWindows(anchor, frame, area);
   }
   placeCompanionWindows(bubble, tasks, area) {
-    const frames = linkedFrames(bubble, tasks, {
+    const bounds = {
       x: area.x + 8, y: area.y + 8, width: area.width - 16, height: area.height - 16,
-    });
+    };
+    if (avatarWindowsOpen(this.current)) {
+      const avatar = this.geometry.getBounds(this.current.window);
+      const task = fitFrameOutside(tasks, bounds, this.bubbleOpen ? [avatar, bubble] : [avatar])
+        ?? fitFrameOutside(tasks, bounds, [avatar]);
+      if (task) this.geometry.setBounds(this.tasks, task);
+      return;
+    }
+    const frames = linkedFrames(bubble, tasks, bounds);
     this.geometry.setBounds(this.bubble, frames.bubble);
     this.geometry.setBounds(this.tasks, frames.tasks);
-    if (this.current && !this.isSceneDisplay()) {
-      const base = this.desktopBubbleFrame(null);
-      this.offset = { x: frames.bubble.x - base.x, y: frames.bubble.y - base.y };
-    }
   }
   collapseTasks() {
     if (!this.tasks || this.tasks.isDestroyed()) return;
@@ -1392,6 +1402,7 @@ class DesktopHost {
     if (this.isSceneDisplay() && this.current && !this.bubbleOpen)
       this.placePet(this.current, this.preferredDisplay());
     this.syncTasksVisibility(true);
+    if (this.bubbleOpen) this.positionBubble();
     if (this.current) this.sendPet(this.current);
     this.sendDesktop();
   }

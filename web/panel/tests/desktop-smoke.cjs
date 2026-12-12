@@ -496,10 +496,9 @@ server.listen(path.join(data, "engine.sock"), () => {
           const stop = boxagent.onPet(({canvas, viewport}) => { stop(); resolve({canvas, viewport}); });
           boxagent.desktopAction('pet-ready');
         })`);
-        const scene = stage.getBounds(), chat = bubble.getBounds();
-        const shoulderX = scene.x + canvas.x + viewport.width * shoulder.left;
+        const scene = stage.getBounds(), chat = bubble.getBounds(), avatar = pet.getBounds();
         const shoulderY = scene.y + canvas.y + viewport.height * shoulder.y;
-        assert(Math.abs(chat.x + chat.width - shoulderX + 4) <= 2, 'chat docks next to the avatar upper body');
+        assert(Math.abs(chat.x + chat.width - avatar.x + 4) <= 2, 'chat docks outside the full avatar crop');
         assert(Math.abs(chat.y + 28 - shoulderY) <= 2, 'window header lines up with the shoulder');
         await wait(() => js(bubble, "document.querySelector('.companion-shell')?.dataset.dockEdge === 'right'"), 'chat arrow points to avatar');
         const output = process.env.BOXAGENT_DISPLAY_SCREENSHOTS;
@@ -510,7 +509,7 @@ server.listen(path.join(data, "engine.sock"), () => {
             fs.writeFileSync(path.join(output, `${name}.png`), (await window.webContents.capturePage()).toPNG());
           }
         }
-        console.log(JSON.stringify({ scene, chat, pet: pet.getBounds(), shoulderX, shoulderY }));
+        console.log(JSON.stringify({ scene, chat, pet: avatar, shoulderY }));
         clearTimeout(timeout);
         app.quit();
         return;
